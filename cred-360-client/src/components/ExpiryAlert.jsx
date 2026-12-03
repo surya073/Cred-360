@@ -16,7 +16,8 @@ const ExpiryAlert = () => {
 
   const fetchExpiring = async () => {
     try {
-      const res = await axios.get(`${API}/api/passwords/expiring`);
+      // 2-minute cache: expiry changes slowly, and any write clears the cache anyway
+      const res = await axios.get(`${API}/api/passwords/expiring`, { ttl: 120000 });
       if (res.data.success) setExpiring(res.data.data || []);
     } catch(e) {}
   };

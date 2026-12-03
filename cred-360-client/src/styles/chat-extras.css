@@ -1,0 +1,50 @@
+/* ── edit / presence / seen-by (group chat) ── */
+.chat-edited { font-size: 10.5px; font-style: italic; opacity: 0.75; margin-right: 4px; }
+.chat-compose-ctx.editing { border-left-color: var(--clay, #c6613f); }
+.chat-online-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #25d366; margin-right: 2px; vertical-align: middle; }
+.chat-header-sub b { color: #25d366; font-weight: 600; }
+
+/* "X is typing…" — floats just above the composer (which is position: relative), so it never shifts the messages */
+.chat-typing {
+  position: absolute; left: 16px; bottom: calc(100% + 4px); z-index: 3; max-width: calc(100% - 90px);
+  display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 10px; border-radius: 14px;
+  background: var(--wa-bar, var(--bg-secondary)); color: var(--text-secondary); font-size: 12.5px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25); pointer-events: none; animation: chat-typing-in 0.18s ease-out;
+}
+.chat-typing-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-typing-dots { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.chat-typing-dots i {
+  width: 5px; height: 5px; border-radius: 50%; background: #25d366; opacity: 0.35;
+  animation: chat-typing-bounce 1.1s infinite ease-in-out;
+}
+.chat-typing-dots i:nth-child(2) { animation-delay: 0.16s; }
+.chat-typing-dots i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes chat-typing-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: 0.35; } 30% { transform: translateY(-3px); opacity: 1; } }
+@keyframes chat-typing-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .chat-typing, .chat-typing-dots i { animation: none; } }
+
+.chat-presence { display: flex; align-items: center; margin: 0 8px; flex-shrink: 0; }
+.chat-pres-ava {
+  position: relative; width: 28px; height: 28px; border-radius: 50%; color: #fff; font-size: 12px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center; margin-left: -6px;
+  border: 2px solid var(--bg-secondary); filter: grayscale(0.85) opacity(0.7);
+}
+.chat-pres-ava:first-child { margin-left: 0; }
+.chat-pres-ava.on { filter: none; }
+.chat-pres-ava i { position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px; border-radius: 50%; background: #94a3b8; border: 2px solid var(--bg-secondary); }
+.chat-pres-ava.on i { background: #25d366; }
+.chat-pres-more { margin-left: 4px; font-size: 11px; color: var(--text-muted); }
+@media (max-width: 640px) { .chat-presence { display: none; } }
+
+.chat-info-pop { min-width: 250px; cursor: default; }
+.chat-info-sent { font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px; }
+.chat-info-sec { display: flex; align-items: center; gap: 5px; margin: 8px 0 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: #34b7f1; }
+.chat-info-sec.dim { color: var(--text-muted); }
+.chat-info-none { font-size: 12px; color: var(--text-muted); }
+.chat-info-person { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.chat-info-person.dim { opacity: 0.75; }
+.chat-info-ava { position: relative; width: 24px; height: 24px; border-radius: 50%; color: #fff; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.chat-info-ava i { position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; background: #25d366; border: 2px solid var(--bg-secondary); }
+.chat-info-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-info-time { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
+.chat-info-pop { top: auto !important; bottom: calc(100% + 4px); max-height: 60vh; overflow-y: auto; z-index: 20; }

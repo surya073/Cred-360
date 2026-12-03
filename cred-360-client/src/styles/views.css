@@ -1,0 +1,64 @@
+/* Row / Grid views — the switch, DataTable's grid mode, and the shared card used by the other pages.
+   Theme tokens only, so every light/dark palette works. */
+
+/* ── the switch ── */
+.vt { display: inline-flex; padding: 3px; gap: 2px; border-radius: 12px; background: color-mix(in srgb, var(--text-primary) 7%, transparent); border: 1px solid var(--border); flex-shrink: 0; }
+.vt button {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border: 0; border-radius: 9px; cursor: pointer;
+  background: none; color: var(--text-secondary); font: inherit; font-size: 12.5px; font-weight: 600;
+  transition: background .18s ease, color .18s ease;
+}
+.vt button:hover { color: var(--text-primary); }
+.vt button.on { background: var(--clay, var(--primary)); color: var(--on-clay, #fff); }
+@media (max-width: 560px) { .vt button span { display: none; } .vt button { padding: 0 10px; } }
+
+/* ── DataTable grid mode (cards built from the same columns) ── */
+.dt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; padding: 14px; }
+.dt-card {
+  position: relative; display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px;
+  border-radius: 18px; background: var(--bg-primary); border: 1px solid var(--border);
+  transition: border-color .18s ease, transform .18s ease;
+}
+.dt-card.dt-clickable { cursor: pointer; }
+.dt-card:hover { border-color: var(--border-hover, var(--border)); transform: translateY(-2px); }
+.dt-card.dt-selected { border-color: var(--clay, var(--primary)); background: color-mix(in srgb, var(--clay, var(--primary)) 9%, var(--bg-primary)); }
+.dt-card-head { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.dt-card-title { flex: 1; min-width: 0; font-weight: 650; color: var(--text-primary); overflow-wrap: anywhere; }
+.dt-card-meta { display: flex; flex-direction: column; gap: 7px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.dt-card-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; font-size: 12.5px; }
+.dt-card-label { flex-shrink: 0; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-secondary); }
+.dt-card-val { min-width: 0; text-align: right; color: var(--text-primary); overflow-wrap: anywhere; }
+.dt-card-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin-top: auto; padding-top: 12px; border-top: 1px dashed var(--border); }
+.dt-grid.dt-busy { opacity: .6; }
+.dt-skel-card { height: 170px; border-radius: 18px; background: color-mix(in srgb, var(--text-primary) 6%, transparent); animation: vt-pulse 1.4s ease-in-out infinite; }
+@keyframes vt-pulse { 50% { opacity: .5; } }
+.dt-grid-empty { grid-column: 1 / -1; }
+
+/* ── shared card for pages that build their own grid (passwords, categories, external users …) ── */
+.vc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.vc-card {
+  position: relative; display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px;
+  border-radius: 18px; background: var(--bg-secondary); border: 1px solid var(--border);
+  transition: border-color .18s ease, transform .18s ease;
+}
+.vc-card:hover { border-color: var(--border-hover, var(--border)); transform: translateY(-2px); }
+.vc-card.inactive { opacity: .62; }
+.vc-head { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.vc-ico { width: 42px; height: 42px; border-radius: 14px; display: grid; place-items: center; flex-shrink: 0; background: var(--tone-blue-bg); color: var(--tone-blue); font-weight: 700; }
+.vc-title { min-width: 0; flex: 1; }
+.vc-name { font-size: 14.5px; font-weight: 650; color: var(--text-primary); overflow-wrap: anywhere; }
+.vc-sub { margin-top: 2px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.vc-body { display: flex; flex-direction: column; gap: 7px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.vc-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; font-size: 12.5px; }
+.vc-label { flex-shrink: 0; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-secondary); }
+.vc-val { min-width: 0; text-align: right; color: var(--text-primary); overflow-wrap: anywhere; display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.vc-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; margin-top: auto; padding-top: 12px; border-top: 1px dashed var(--border); }
+
+@media (max-width: 640px) { .dt-grid, .vc-grid { grid-template-columns: 1fr; } .dt-grid { padding: 10px; } }
+@media (prefers-reduced-motion: reduce) { .dt-card, .vc-card { transition: none; } .dt-skel-card { animation: none; } }
+
+.vc-foot.split { justify-content: space-between; }
+.vc-sub .shared-by-cell { margin: 0; }
+.vc-val.pw-field { gap: 6px; }
+.vc-sub.vc-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.vc-head .eu-avatar { flex-shrink: 0; }

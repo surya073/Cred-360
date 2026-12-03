@@ -8,10 +8,13 @@ import {
 import { useAuth } from '../context/AuthContext';
 import {
   RiKeyLine, RiShareLine, RiTeamLine, RiFolderLine, RiUserLine,
-  RiShieldKeyholeLine, RiRefreshLine, RiCloseLine, RiArrowRightSLine, RiAddLine,
+  RiShieldKeyholeLine, RiRefreshLine, RiArrowRightSLine, RiStarFill, RiSpyLine, RiShieldCheckLine,
 } from 'react-icons/ri';
 import axios from '../services/api';
 import ExpiryAlert from '../components/ExpiryAlert';
+import CloseButton from '../components/CloseButton';
+import { useFavorites, useBreachResults } from '../hooks/useFavorites';
+import { runVaultBreachCheck } from '../utils/breach';
 
 const API = '/server/cred_360_function';
 
@@ -49,9 +52,7 @@ const Offcanvas = ({ open, onClose, title, color, children }) => {
             <div className="offcanvas-dot" style={{ background: color }} />
             <span className="offcanvas-title">{title}</span>
           </div>
-          <button className="offcanvas-close" onClick={onClose}>
-            <RiCloseLine size={16} />
-          </button>
+          <CloseButton onClick={onClose} />
         </div>
         <div className="offcanvas-body">{children}</div>
       </div>
@@ -235,6 +236,18 @@ const Dashboard = () => {
   const [offcanvas,       setOffcanvas]       = useState(null);
   const [pill,            setPill]            = useState('all');
   const [hoverIdx,        setHoverIdx]        = useState(null);
+  const [listMode,        setListMode]        = useState('recent'); // recent | favorites
+  const fav = useFavorites();
+  const breach = useBreachResults(user?.user_id);
+  const [breachBusy, setBreachBusy] = useState(false);
+  const [breachError, setBreachError] = useState('');
+  const leakedN = breach ? Object.keys(breach.breached || {}).length : 0;
+  const checkLeaks = async () => {
+    setBreachBusy(true); setBreachError('');
+    try { await runVaultBreachCheck(user?.user_id); }
+    catch (e) { setBreachError(e.response?.data?.error || 'Breach check failed'); }
+    finally { setBreachBusy(false); }
+  };
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -290,14 +303,15 @@ const Dashboard = () => {
   const animExp = useCountUp(stats.expiredShares);
 
   const total = (shareTypeData || []).reduce((a, d) => a + (d.value || 0), 0);
-  const NX_DONUT = ['#8b7cf6', '#d4f56b', '#3fb58a', '#38bdf8', '#94a3b8'];
+  const NX_DONUT = ['var(--clay)', '#d9a441', '#5b8a5a', '#6a8caf', '#a39e8f'];
   const PILLS = [
     { key: 'all',      label: 'All' },
     { key: 'strong',   label: 'Strong' },
     { key: 'moderate', label: 'Moderate' },
     { key: 'weak',     label: 'Weak' },
   ];
-  const listed = recentPasswords.filter(p => pill === 'all' || p.strength === pill).slice(0, 6);
+  const listed = (listMode === 'favorites' ? fav.items : recentPasswords)
+    .filter(p => pill === 'all' || p.strength === pill).slice(0, 6);
   const activeIdx = hoverIdx != null ? hoverIdx : monthlyData.length - 1;
 
   const NxBar = (props) => {
@@ -309,12 +323,12 @@ const Dashboard = () => {
     const r = Math.min(width / 2, h / 2);
     return (
       <g onMouseEnter={() => setHoverIdx(index)} onMouseLeave={() => setHoverIdx(null)} style={{ cursor: 'pointer' }}>
-        <rect x={x} y={yy} width={width} height={h} rx={r} style={{ fill: isActive ? '#8b7cf6' : 'var(--nx-bar)' }} />
+        <rect x={x} y={yy} width={width} height={h} rx={r} style={{ fill: isActive ? 'var(--clay)' : 'var(--nx-bar)' }} />
         {!isActive && <rect x={x} y={yy} width={width} height={h} rx={r} fill="url(#nxHatch)" />}
         {isActive && (
           <>
             <circle cx={x + width / 2} cy={yy + 14} r={7} fill="none" stroke="#fff" strokeWidth={3} />
-            <rect x={x + width / 2 - 30} y={yy - 32} width={60} height={24} rx={12} fill="#2a3a36" />
+            <rect x={x + width / 2 - 30} y={yy - 32} width={60} height={24} rx={12} fill="#3a3935" />
             <text x={x + width / 2} y={yy - 16} textAnchor="middle" fontSize={11} fill="#e8f5ef">+{value}</text>
           </>
         )}
@@ -323,9 +337,28 @@ const Dashboard = () => {
   };
 
   if (loading) return (
-    <div className="nx-dash">
-      <div className="nx-skel" style={{ height: 60, marginBottom: 20 }} />
-      <div className="nx-skel" style={{ height: 420 }} />
+    <div className="nx-dash nx-skel-page" aria-busy="true" aria-label="Loading dashboard">
+      <div className="nx-skel-head">
+        <div>
+          <span className="nx-skel" style={{ width: 260, height: 34, borderRadius: 10 }} />
+          <span className="nx-skel" style={{ width: 170, height: 14, borderRadius: 7 }} />
+        </div>
+        <span className="nx-skel" style={{ width: 44, height: 44, borderRadius: '50%' }} />
+      </div>
+      <span className="nx-skel" style={{ width: 440, maxWidth: '100%', height: 52, borderRadius: 14 }} />
+      <div className="nx-skel-chips">
+        {[0, 1, 2, 3].map(i => <span key={i} className="nx-skel" style={{ height: 54, borderRadius: 14 }} />)}
+      </div>
+      <div className="nx-skel-body">
+        <div className="nx-skel-left">
+          <span className="nx-skel" style={{ height: 300 }} />
+          <div className="nx-skel-pair">
+            <span className="nx-skel" style={{ height: 220 }} />
+            <span className="nx-skel" style={{ height: 220 }} />
+          </div>
+        </div>
+        <span className="nx-skel" style={{ minHeight: 540 }} />
+      </div>
     </div>
   );
 
@@ -391,7 +424,7 @@ const Dashboard = () => {
                   <BarChart data={monthlyData} margin={{ top: 40, right: 8, left: -14, bottom: 0 }} barCategoryGap="24%">
                     <defs>
                       <pattern id="nxHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                        <line x1="0" y1="0" x2="0" y2="7" stroke="#8b7cf6" strokeWidth="2.4" />
+                        <line x1="0" y1="0" x2="0" y2="7" stroke="var(--clay)" strokeWidth="2.4" />
                       </pattern>
                     </defs>
                     <XAxis dataKey="name" tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
@@ -416,7 +449,7 @@ const Dashboard = () => {
                 ) : (
                   <div className="nx-donut-row">
                     <div className="nx-donut">
-                      <PieChart width={140} height={140}>
+                      <PieChart width={140} height={140} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
                         <Pie data={shareTypeData} dataKey="value" cx={70} cy={70} innerRadius={48} outerRadius={68} paddingAngle={4}
                              cornerRadius={10} stroke="none" startAngle={90} endAngle={-270} isAnimationActive={false}>
                           {shareTypeData.map((_, i) => <Cell key={i} fill={NX_DONUT[i % NX_DONUT.length]} />)}
@@ -463,10 +496,17 @@ const Dashboard = () => {
               </div>
               <div className="nx-cardstack">
                 <div className="nx-c3" /><div className="nx-c2" />
-                <div className="nx-c1">
-                  <button className="nx-plus" onClick={() => navigate('/passwords')} title="Add password"><RiAddLine size={20} /></button>
+                <div
+                  className="nx-c1 nx-c1-link"
+                  role="link"
+                  tabIndex={0}
+                  onClick={() => navigate('/passwords')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('/passwords'); } }}
+                  aria-label={`Health score ${healthData.score} out of 100. Open passwords`}
+                >
                   <span className="nx-lbl">Health Score</span>
                   <strong>{healthData.score}<small>/100</small></strong>
+                  <RiArrowRightSLine size={22} className="nx-c1-go" aria-hidden="true" />
                 </div>
               </div>
 
@@ -475,18 +515,62 @@ const Dashboard = () => {
                   <span>{healthData.strong} strong · {healthData.moderate} moderate · {healthData.weak} weak</span>
                   <span>{stats.totalPasswords} passwords</span>
                 </div>
+                <div className="nx-leak">
+                  {breach ? (
+                    leakedN ? (
+                      <button type="button" className="nx-leak-row bad" onClick={() => navigate('/passwords', { state: { filter: 'leaked' } })}>
+                        <RiSpyLine size={15} aria-hidden="true" />
+                        <span>{leakedN} leaked password{leakedN === 1 ? '' : 's'} found. Change {leakedN === 1 ? 'it' : 'them'}.</span>
+                        <RiArrowRightSLine aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <div className="nx-leak-row good">
+                        <RiShieldCheckLine size={15} aria-hidden="true" />
+                        <span>No leaked passwords found</span>
+                      </div>
+                    )
+                  ) : (
+                    <button type="button" className="nx-leak-row" onClick={checkLeaks} disabled={breachBusy}>
+                      <RiShieldCheckLine size={15} aria-hidden="true" />
+                      <span>{breachBusy ? 'Checking for leaked passwords…' : 'Check for leaked passwords'}</span>
+                    </button>
+                  )}
+                  {breachError && <p className="nx-leak-err">{breachError}</p>}
+                </div>
                 <div className="nx-card-head nx-tx-head">
-                  <h2>Recent Passwords</h2>
+                  <div className="nx-seg" role="tablist" aria-label="Passwords list">
+                    <button type="button" role="tab" aria-selected={listMode === 'recent'}
+                      className={listMode === 'recent' ? 'on' : ''} onClick={() => setListMode('recent')}>Recent</button>
+                    <button type="button" role="tab" aria-selected={listMode === 'favorites'}
+                      className={listMode === 'favorites' ? 'on' : ''} onClick={() => setListMode('favorites')}>
+                      <RiStarFill size={12} aria-hidden="true" /> Favourites
+                    </button>
+                  </div>
                   <button className="nx-link" onClick={() => navigate('/passwords')}>View All <RiArrowRightSLine /></button>
                 </div>
-                {listed.length === 0 ? (
-                  <p className="nx-none">Nothing in this filter</p>
+                {listMode === 'favorites' && fav.loading ? (
+                  [0, 1, 2].map(i => (
+                    <div className="nx-tx" key={`sk${i}`} aria-hidden="true">
+                      <span className="skel" style={{ width: 38, height: 38, borderRadius: '50%' }} />
+                      <span className="skel" style={{ flex: 1, height: 13 }} />
+                      <span className="skel" style={{ width: 56, height: 11 }} />
+                    </div>
+                  ))
+                ) : listed.length === 0 ? (
+                  <p className="nx-none">
+                    {listMode === 'favorites' && !fav.items.length
+                      ? 'No favourites yet. Star a password on the Passwords page.'
+                      : 'Nothing in this filter'}
+                  </p>
                 ) : listed.map((p, i) => (
-                  <div className="nx-tx" key={i}>
-                    <span className="nx-ava" style={{ background: ['#1f6f5a', '#2a7a63', '#b4561f', '#4a4aa6'][i % 4] }}>
+                  <div className="nx-tx" key={p.ROWID || i}>
+                    <span className="nx-ava" style={{ background: ['var(--clay)', '#8a6d3b', '#5b8a5a', '#6a7fa3'][i % 4] }}>
                       {(p.name || '?').charAt(0).toUpperCase()}
                     </span>
-                    <span className="nx-tx-name">{p.name}</span>
+                    <span className="nx-tx-name">
+                      {p.name}
+                      {breach?.breached?.[String(p.ROWID)] ? <RiSpyLine size={12} className="nx-tx-leak" title="Leaked" aria-label="Leaked" /> : null}
+                    </span>
                     <span className={`nx-tx-st ${p.strength || ''}`}>{p.strength || '—'}</span>
                   </div>
                 ))}
@@ -497,14 +581,14 @@ const Dashboard = () => {
                     <p>{stats.totalTeams} teams · {stats.totalUsers} users in your organization</p>
                     <div className="nx-avs">
                       {[...Array(Math.min(stats.totalTeams || 1, 3))].map((_, i) => (
-                        <span key={i} style={{ background: ['#8b7cf6', '#d4f56b', '#3fb58a'][i] }}><RiTeamLine size={13} /></span>
+                        <span key={i} style={{ background: ['var(--clay)', '#d9a441', '#5b8a5a'][i] }}><RiTeamLine size={13} /></span>
                       ))}
                     </div>
                   </div>
                   <div className="nx-tile nx-wave" onClick={() => navigate('/folders')}>
                     <b>Folders · {stats.totalFolders}</b>
                     <svg viewBox="0 0 120 60" preserveAspectRatio="none">
-                      <path d="M2 18 C 14 18, 14 52, 28 52 S 42 18, 56 18 S 70 52, 84 52 S 98 18, 118 18" fill="none" stroke="#3fb58a" strokeWidth="5" strokeLinecap="round" />
+                      <path d="M2 18 C 14 18, 14 52, 28 52 S 42 18, 56 18 S 70 52, 84 52 S 98 18, 118 18" fill="none" stroke="#5b8a5a" strokeWidth="5" strokeLinecap="round" />
                     </svg>
                   </div>
                 </div>

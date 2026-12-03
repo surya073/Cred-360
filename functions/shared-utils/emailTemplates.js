@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * keyShare transactional emails — one premium layout, several templates.
+ * CRED 360 transactional emails — one premium layout, several templates.
  *  - Table-based + inline styles so it renders in Gmail / Outlook / Apple Mail.
  *  - Same aurora gradient + lock/key motif as the app's top bar.
  *  - Every dynamic value is HTML-escaped; links must be http(s).
@@ -13,7 +13,7 @@
 
 const { FROM_EMAIL } = require('./constants');
 
-const BRAND = 'keyShare';
+const BRAND = 'CRED 360';
 const TAGLINE = 'Secure credential sharing';
 
 const TONES = {
@@ -113,8 +113,8 @@ function renderEmail({ preheader = '', tone = 'violet', eyebrow = '', title, int
     </td></tr>
 
     <tr><td style="background:#f8fafc;border-top:1px solid #e5e7eb;padding:22px 40px;font-family:'Segoe UI',Arial,sans-serif;text-align:center;">
-      <div style="font-size:12px;line-height:1.6;color:#94a3b8;">${footer ? esc(footer) : 'You are receiving this because of activity on your keyShare account.'}<br/>
-      Never share your passphrase over chat. keyShare will never ask for your password by email.</div>
+      <div style="font-size:12px;line-height:1.6;color:#94a3b8;">${footer ? esc(footer) : 'You are receiving this because of activity on your CRED 360 account.'}<br/>
+      Keep share links and passphrases private. CRED 360 will never ask for your password by email.</div>
       <div style="margin-top:10px;font-size:11px;letter-spacing:.1em;color:#cbd5e1;">🔐 ${BRAND.toUpperCase()}</div>
     </td></tr>
 
@@ -127,23 +127,23 @@ const strong = (v) => `<strong class="ks-strong" style="color:#0f172a;">${esc(v)
 
 // ── Templates ─────────────────────────────────────────────────────────────
 
-function externalPasswordShare({ sharedBy, description, passphrase, link, expiry }) {
+function externalPasswordShare({ sharedBy, description, link, expiry }) {
   return {
     subject: `${BRAND} — a password was shared with you`,
     html: renderEmail({
-      preheader: `${sharedBy} shared a password with you. Your passphrase is inside.`,
+      preheader: `${sharedBy} shared a password with you through ${BRAND}.`,
       eyebrow: 'Secure share',
       title: 'A password has been shared with you',
       introHtml: `${strong(sharedBy)} has securely shared a password with you through ${BRAND}.${description ? `<br/><br/><em style="color:#64748b;">“${esc(description)}”</em>` : ''}`,
-      highlight: { label: 'Your access passphrase', value: passphrase, hint: 'You will need this passphrase to open the link' },
+      highlight: { label: 'Passphrase', value: 'Sent to you separately', hint: `For your security the passphrase is never included in this email. ${sharedBy} will send it to you by another channel (phone, chat or in person).` },
       rows: expiry ? [{ label: 'Link expires', value: formatIST(expiry) }] : [],
       cta: { label: 'View shared password', url: link },
-      notice: { title: 'Security notice', html: `This link expires on <strong>${esc(formatIST(expiry) || 'a set date')}</strong>. Do not forward this email — anyone with the link and passphrase can view the password.` },
+      notice: { title: 'Security notice', html: `This link expires on <strong>${esc(formatIST(expiry) || 'a set date')}</strong>. Do not forward this email. The link only works together with the passphrase and stops working when it expires or is revoked.` },
     }),
   };
 }
 
-function externalFolderShare({ sharedBy, folderName, count, description, passphrase, link, expiry }) {
+function externalFolderShare({ sharedBy, folderName, count, description, link, expiry }) {
   const n = Number(count) || 0;
   return {
     subject: `${BRAND} — folder "${String(folderName).slice(0, 60)}" was shared with you`,
@@ -152,14 +152,14 @@ function externalFolderShare({ sharedBy, folderName, count, description, passphr
       eyebrow: 'Secure folder share',
       title: 'A folder has been shared with you',
       introHtml: `${strong(sharedBy)} has securely shared the folder ${strong(`“${folderName}”`)} with you.${description ? `<br/><br/><em style="color:#64748b;">“${esc(description)}”</em>` : ''}`,
-      highlight: { label: 'Your access passphrase', value: passphrase, hint: 'You will need this passphrase to open the link' },
+      highlight: { label: 'Passphrase', value: 'Sent to you separately', hint: `For your security the passphrase is never included in this email. ${sharedBy} will send it to you by another channel (phone, chat or in person).` },
       rows: [
         { label: 'Folder', value: folderName },
         { label: 'Contains', value: `${n} password${n === 1 ? '' : 's'}` },
         ...(expiry ? [{ label: 'Link expires', value: formatIST(expiry) }] : []),
       ],
       cta: { label: 'View shared folder', url: link },
-      notice: { title: 'Security notice', html: `Do not forward this email — anyone with the link and passphrase can view the folder.` },
+      notice: { title: 'Security notice', html: `This link expires on <strong>${esc(formatIST(expiry) || 'a set date')}</strong>. Do not forward this email. The link only works together with the passphrase.` },
     }),
   };
 }
@@ -202,7 +202,7 @@ function genericNotification({ title, message, ctaLabel, link, tone = 'violet', 
     html: renderEmail({
       tone, preheader: message, eyebrow: 'Notification', title,
       introHtml: esc(message), rows,
-      cta: link ? { label: ctaLabel || 'Open keyShare', url: link } : null,
+      cta: link ? { label: ctaLabel || 'Open CRED 360', url: link } : null,
     }),
   };
 }

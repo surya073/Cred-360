@@ -7,7 +7,9 @@ import {
   RiUserLine, RiPaletteLine, RiShieldLine,
   RiSaveLine, RiMoonLine, RiSunLine,
   RiCheckLine, RiCameraLine, RiUploadLine,
-  RiGlobalLine, RiMapPinTimeLine
+  RiGlobalLine, RiMapPinTimeLine, RiMailLine, RiLockPasswordLine,
+  RiShieldCheckLine, RiComputerLine, RiLogoutBoxRLine, RiUserStarLine,
+  RiImageAddLine, RiSearchLine
 } from 'react-icons/ri';
 import { useTimeZone } from '../context/TimezoneContext';
 import {
@@ -18,6 +20,7 @@ import {
 } from 'react-icons/fa';
 import ImageCropper from '../components/ImageCropper';
 import { useProfile } from '../context/ProfileContext';
+import '../styles/settings-redesign.css';
 
 
 const API = '/server/cred_360_function';
@@ -26,7 +29,7 @@ const Settings = () => {
   const { user } = useAuth();
   const { toasts, removeToast, toast } = useToast();
   const fileInputRef = useRef(null);
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, palette, setPalette, palettes, font, setFont, fonts } = useTheme();
   const { timeZone, setTimeZone } = useTimeZone();
   const [activeTab, setActiveTab]     = useState('profile');
   const [tzSearch, setTzSearch] = useState('');
@@ -196,293 +199,277 @@ const handleLogout = () => {
   auth.signOut(window.location.origin + "/app/index.html");
 };
 
+  const roleName = user?.role_details?.role_name || 'Employee';
+  const fullName = [user?.first_name, user?.last_name].filter(Boolean).join(' ') || 'Your account';
+  const paletteName = palettes.find(p => p.id === palette)?.name || '';
+  const browser = getBrowser();
+
+  const sections = {
+    profile:    { title: 'Profile',       desc: 'Your name, photo and contact details' },
+    appearance: { title: 'Appearance',    desc: 'Theme, colours and font' },
+    region:     { title: 'Region & Time', desc: 'Time zone used across the app' },
+    security:   { title: 'Security',      desc: 'Password, role and session' },
+  };
+
   return (
-    <div>
+    <div className="stg">
       <Toast toasts={toasts} removeToast={removeToast} />
 
-      <div className="page-header">
-        <h1 className="page-title">Settings</h1>
-        <p className="page-subtitle">Manage your account preferences</p>
-      </div>
+      {/* ── Hero ── */}
+      <header className="st-hero">
+        <svg className="st-wave st-wave-1" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 60 C150 10 300 110 450 60 S750 10 900 60 S1050 110 1200 60 V120 H0 Z" />
+        </svg>
+        <svg className="st-wave st-wave-2" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 70 C150 110 300 20 450 70 S750 110 900 70 S1050 20 1200 70 V120 H0 Z" />
+        </svg>
 
-      <div className="settings-layout">
-        <div className="settings-sidebar">
+        <div className="st-hero-main">
+          <div className="st-avatar-wrap">
+            <div className="st-avatar">
+              {previewUrl ? <img src={previewUrl} alt="Profile" /> : getInitial()}
+            </div>
+            <button className="st-avatar-btn" onClick={() => fileInputRef.current?.click()} disabled={uploading}
+              title="Change profile photo" aria-label="Change profile photo">
+              {uploading ? <RiUploadLine size={15} /> : <RiCameraLine size={15} />}
+            </button>
+            <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,image/gif"
+              style={{ display: 'none' }} onChange={handleImageSelect} />
+          </div>
+
+          <div className="st-hero-text">
+            <div className="st-eyebrow">Account settings</div>
+            <h1 className="st-name">{fullName}</h1>
+            <div className="st-email"><RiMailLine size={14} /> {user?.email_id}</div>
+            <div className="st-chips">
+              <span className="st-chip st-chip-accent"><RiUserStarLine size={13} /> {roleName}</span>
+              <span className="st-chip"><RiMapPinTimeLine size={13} /> {timeZone.replace(/_/g, ' ')} · {offsetLabel(timeZone, now)}</span>
+              <span className="st-chip"><RiPaletteLine size={13} /> {paletteName}</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div className="st-body">
+        {/* ── Navigation ── */}
+        <nav className="st-nav" aria-label="Settings sections">
           {tabs.map(tab => (
-            <button
-              key={tab.id}
-              className={`settings-tab ${activeTab === tab.id ? 'active' : ''}`}
-              onClick={() => setActiveTab(tab.id)}
-            >
-              {tab.icon}
-              {tab.label}
+            <button key={tab.id} className={`st-nav-item ${activeTab === tab.id ? 'active' : ''}`}
+              onClick={() => setActiveTab(tab.id)} aria-current={activeTab === tab.id ? 'page' : undefined}>
+              <span className="st-nav-icon">{tab.icon}</span>
+              <span className="st-nav-text">
+                <b>{sections[tab.id].title}</b>
+                <small>{sections[tab.id].desc}</small>
+              </span>
             </button>
           ))}
-        </div>
+        </nav>
 
-        <div className="settings-content">
+        {/* ── Panel ── */}
+        <section className="st-panel" key={activeTab}>
+          <div className="st-panel-head">
+            <h2>{sections[activeTab].title}</h2>
+            <p>{sections[activeTab].desc}</p>
+          </div>
 
           {activeTab === 'profile' && (
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">Profile Information</h2>
+            <>
+              <div className="st-row">
+                <div className="st-row-info">
+                  <div className="st-row-title">Profile photo</div>
+                  <div className="st-row-sub">JPG, PNG, WEBP or GIF · up to 5 MB. You can crop it after choosing.</div>
+                </div>
+                <button className="btn btn-secondary" onClick={() => fileInputRef.current?.click()} disabled={uploading}>
+                  <RiImageAddLine size={15} /> {uploading ? 'Uploading…' : 'Upload new photo'}
+                </button>
               </div>
 
-              <div className="settings-avatar-row">
-                <div className="settings-avatar-wrap">
-                  <div className="settings-avatar">
-                    {previewUrl ? (
-                      <img
-                        src={previewUrl}
-                        alt="Profile"
-                        className="settings-avatar-img"
-                      />
-                    ) : (
-                      getInitial()
-                    )}
-                  </div>
-                  <button
-                    className="settings-avatar-upload-btn"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={uploading}
-                    title="Change profile photo"
-                  >
-                    {uploading
-                      ? <RiUploadLine size={14} />
-                      : <RiCameraLine size={14} />
-                    }
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,image/gif"
-                    style={{ display: 'none' }}
-                    onChange={handleImageSelect}
-                  />
+              <div className="st-grid">
+                <div className="st-field">
+                  <label className="form-label" htmlFor="st-name">Display name</label>
+                  <input id="st-name" className="form-input" value={username}
+                    onChange={e => setUsername(e.target.value)} placeholder="Your display name" />
+                  <span className="st-hint">Shown to teammates in shares, teams and chat.</span>
                 </div>
-
-                <div>
-                  <div className="settings-avatar-name">
-                    {user?.first_name} {user?.last_name}
-                  </div>
-                  <div className="settings-avatar-email">{user?.email_id}</div>
-                  <div className="settings-avatar-role">
-                    {user?.role_details?.role_name || 'Employee'}
-                  </div>
-                  <button
-                    className="settings-upload-label"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={uploading}
-                  >
-                    {uploading ? 'Uploading...' : 'Change profile photo'}
-                  </button>
+                <div className="st-field">
+                  <label className="form-label" htmlFor="st-email">Email address</label>
+                  <input id="st-email" className="form-input" value={user?.email_id || ''} disabled />
+                  <span className="st-hint">Email cannot be changed here.</span>
+                </div>
+                <div className="st-field">
+                  <label className="form-label" htmlFor="st-role">Role</label>
+                  <input id="st-role" className="form-input" value={roleName} disabled />
+                  <span className="st-hint">Assigned by an administrator.</span>
                 </div>
               </div>
 
-              <div className="settings-divider" />
-
-              <div className="form-group" style={{ marginBottom: 16 }}>
-                <label className="form-label">Display Name</label>
-                <input
-                  className="form-input"
-                  style={{ maxWidth: 360 }}
-                  value={username}
-                  onChange={e => setUsername(e.target.value)}
-                  placeholder="Your display name"
-                />
+              <div className="st-savebar">
+                <span className={`st-dirty ${isDirty ? 'on' : ''}`}>{isDirty ? 'You have unsaved changes' : 'All changes saved'}</span>
+                <button className="btn btn-primary" onClick={handleSaveProfile} disabled={saving || !isDirty}>
+                  <RiSaveLine size={15} /> {saving ? 'Saving…' : 'Save changes'}
+                </button>
               </div>
-
-              <div className="form-group" style={{ marginBottom: 20 }}>
-                <label className="form-label">Email Address</label>
-                <input
-                  className="form-input"
-                  style={{ maxWidth: 360 }}
-                  value={user?.email_id || ''}
-                  disabled
-                />
-                <span style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                  Email cannot be changed here
-                </span>
-              </div>
-              <button className="btn btn-primary" onClick={handleSaveProfile} disabled={saving}>
-                <RiSaveLine size={15} />
-                {saving ? 'Saving...' : isDirty ? 'Save Changes •' : 'Save Changes'}
-              </button>
-            </div>
+            </>
           )}
 
           {activeTab === 'appearance' && (
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">Appearance</h2>
-              </div>
-
-              <div className="settings-section-label">Theme Mode</div>
-              <div className="theme-toggle-row">
-                <div
-                  className={`theme-option ${theme === 'light' ? 'active' : ''}`}
-                  onClick={() => theme === 'dark' && toggleTheme()}
-                >
-                  <RiSunLine size={22} />
-                  <span>Light</span>
-                </div>
-                <div
-                  className={`theme-option ${theme === 'dark' ? 'active' : ''}`}
-                  onClick={() => theme === 'light' && toggleTheme()}
-                >
-                  <RiMoonLine size={22} />
-                  <span>Dark</span>
-                </div>
-              </div>
-
-            </div>
-          )}
-
-          {activeTab === 'region' && (
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">Region &amp; Time</h2>
-              </div>
-
-              <div className="tz-hero">
-                <div className="tz-hero-icon"><RiMapPinTimeLine size={26} /></div>
-                <div className="tz-hero-body">
-                  <div className="tz-hero-label">Current time zone</div>
-                  <div className="tz-hero-zone">{timeZone.replace(/_/g, ' ')} <span>{offsetLabel(timeZone, now)}</span></div>
-                </div>
-                <div className="tz-hero-clock">
-                  <div className="tz-clock-time">{formatTime(now)}</div>
-                  <div className="tz-clock-date">{formatDate(now)}</div>
-                </div>
-              </div>
-
-              <div className="tz-quick">
-                <button
-                  className={`tz-chip ${timeZone === DEFAULT_TIMEZONE ? 'active' : ''}`}
-                  onClick={() => applyTimeZone(DEFAULT_TIMEZONE, 'India Standard Time')}
-                >
-                  India (IST)
+            <>
+              <div className="st-label">Mode</div>
+              <div className="st-mode" role="radiogroup" aria-label="Theme mode">
+                <button role="radio" aria-checked={theme === 'light'} className={theme === 'light' ? 'active' : ''}
+                  onClick={() => theme === 'dark' && toggleTheme()}>
+                  <RiSunLine size={18} /> Light
                 </button>
-                {deviceTz && !['Asia/Kolkata', 'Asia/Calcutta'].includes(deviceTz) && (
-                  <button
-                    className={`tz-chip ${timeZone === deviceTz ? 'active' : ''}`}
-                    onClick={() => applyTimeZone(deviceTz)}
-                  >
-                    📍 This device ({deviceTz.replace(/_/g, ' ')})
+                <button role="radio" aria-checked={theme === 'dark'} className={theme === 'dark' ? 'active' : ''}
+                  onClick={() => theme === 'light' && toggleTheme()}>
+                  <RiMoonLine size={18} /> Dark
+                </button>
+              </div>
+
+              <div className="st-label">Colour theme</div>
+              <div className="st-pal-grid">
+                {palettes.map(p => (
+                  <button key={p.id} type="button" className={`st-pal ${palette === p.id ? 'active' : ''}`}
+                    onClick={() => setPalette(p.id)} aria-pressed={palette === p.id}>
+                    <span className="st-pal-prev" style={{ background: p.swatch[0] }}>
+                      <i className="st-pal-side" style={{ background: p.swatch[1] }} />
+                      <i className="st-pal-bar" style={{ background: p.swatch[1] }} />
+                      <i className="st-pal-btn" style={{ background: p.swatch[2] }} />
+                      <i className="st-pal-line" style={{ background: p.swatch[2] }} />
+                      {palette === p.id && <span className="st-pal-check"><RiCheckLine size={13} /></span>}
+                    </span>
+                    <span className="st-pal-name">{p.name}</span>
+                    <span className="st-pal-style">{p.style}</span>
                   </button>
-                )}
-                <button className={`tz-chip ${timeZone === 'UTC' ? 'active' : ''}`} onClick={() => applyTimeZone('UTC', 'UTC')}>
-                  🌐 UTC
-                </button>
-              </div>
-
-              <div className="settings-section-label">Choose any time zone in the world</div>
-              <input
-                className="form-input"
-                style={{ maxWidth: 360, marginBottom: 10 }}
-                placeholder="Search city or region… e.g. London, Tokyo"
-                value={tzSearch}
-                onChange={e => setTzSearch(e.target.value)}
-              />
-              <div className="tz-list">
-                {Object.keys(zonesByRegion).length === 0 && <div className="tz-empty">No time zone matches “{tzSearch}”</div>}
-                {Object.entries(zonesByRegion).map(([region, list]) => (
-                  <div key={region} className="tz-group">
-                    <div className="tz-group-title">{region}</div>
-                    {list.map(z => (
-                      <button
-                        key={z.value}
-                        className={`tz-item ${timeZone === z.value ? 'active' : ''}`}
-                        onClick={() => applyTimeZone(z.value)}
-                      >
-                        <span>{z.label}</span>
-                        {timeZone === z.value && <RiCheckLine size={16} />}
-                      </button>
-                    ))}
-                  </div>
                 ))}
               </div>
 
-              <p className="tz-note">
-                Every date and time in KeyShare — tables, activity logs, shares, notifications and date filters — is shown in this zone.
-                The default is India Standard Time. This preference is saved on this browser.
-              </p>
-            </div>
+              <div className="st-label">Font</div>
+              <div className="st-font">
+                <select className="form-input" value={font} onChange={e => setFont(e.target.value)} aria-label="Font">
+                  <option value="">Theme default</option>
+                  {fonts.map(f => <option key={f} value={f}>{f}</option>)}
+                </select>
+                <div className="st-font-sample">
+                  <b>Aa</b> The quick brown fox jumps over the lazy dog — 0123456789
+                </div>
+              </div>
+            </>
           )}
 
-         {activeTab === 'security' && (
-  <div className="card">
-    <div className="card-header">
-      <h2 className="card-title">Security</h2>
-    </div>
+          {activeTab === 'region' && (
+            <>
+              <div className="st-tz-card">
+                <div className="st-tz-icon"><RiMapPinTimeLine size={26} /></div>
+                <div className="st-tz-body">
+                  <div className="st-tz-label">Current time zone</div>
+                  <div className="st-tz-zone">{timeZone.replace(/_/g, ' ')} <span>{offsetLabel(timeZone, now)}</span></div>
+                </div>
+                <div className="st-tz-clock">
+                  <div className="st-tz-time">{formatTime(now)}</div>
+                  <div className="st-tz-date">{formatDate(now)}</div>
+                </div>
+              </div>
 
-    <div className="security-item">
-      <div className="security-item-info">
-        <div className="security-item-title">Change Password</div>
-        <div className="security-item-sub">
-          A password reset link will be sent to {user?.email_id}
-        </div>
+              <div className="st-quick">
+                <button className={`st-pill ${timeZone === DEFAULT_TIMEZONE ? 'active' : ''}`}
+                  onClick={() => applyTimeZone(DEFAULT_TIMEZONE, 'India Standard Time')}>India (IST)</button>
+                {deviceTz && !['Asia/Kolkata', 'Asia/Calcutta'].includes(deviceTz) && (
+                  <button className={`st-pill ${timeZone === deviceTz ? 'active' : ''}`} onClick={() => applyTimeZone(deviceTz)}>
+                    <RiComputerLine size={13} /> This device ({deviceTz.replace(/_/g, ' ')})
+                  </button>
+                )}
+                <button className={`st-pill ${timeZone === 'UTC' ? 'active' : ''}`} onClick={() => applyTimeZone('UTC', 'UTC')}>
+                  <RiGlobalLine size={13} /> UTC
+                </button>
+              </div>
+
+              <div className="st-label">Choose any time zone in the world</div>
+              <div className="st-search">
+                <RiSearchLine size={16} />
+                <input className="form-input" placeholder="Search city or region… e.g. London, Tokyo"
+                  value={tzSearch} onChange={e => setTzSearch(e.target.value)} />
+              </div>
+              <div className="st-tz-list">
+                {Object.keys(zonesByRegion).length === 0 && <div className="st-empty">No time zone matches “{tzSearch}”</div>}
+                {Object.entries(zonesByRegion).map(([region, list]) => (
+                  <div key={region} className="st-tz-group">
+                    <div className="st-tz-group-title">{region}</div>
+                    <div className="st-tz-items">
+                      {list.map(z => (
+                        <button key={z.value} className={`st-tz-item ${timeZone === z.value ? 'active' : ''}`}
+                          onClick={() => applyTimeZone(z.value)}>
+                          <span>{z.label}</span>
+                          {timeZone === z.value && <RiCheckLine size={15} />}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="st-note">
+                Every date and time in CRED 360 — tables, activity logs, shares, notifications and date filters — is shown in this zone.
+                The default is India Standard Time. This preference is saved on this browser.
+              </p>
+            </>
+          )}
+
+          {activeTab === 'security' && (
+            <>
+              <div className="st-row">
+                <span className="st-row-icon tone-blue"><RiLockPasswordLine size={18} /></span>
+                <div className="st-row-info">
+                  <div className="st-row-title">Change password</div>
+                  <div className="st-row-sub">A password reset link will be sent to {user?.email_id}</div>
+                </div>
+                <button className="btn btn-secondary" onClick={handleResetPassword} disabled={resetting}>
+                  {resetting ? 'Sending…' : 'Send reset link'}
+                </button>
+              </div>
+
+              <div className="st-row">
+                <span className="st-row-icon tone-violet"><RiUserStarLine size={18} /></span>
+                <div className="st-row-info">
+                  <div className="st-row-title">Account role</div>
+                  <div className="st-row-sub">Your current role in CRED 360</div>
+                </div>
+                <span className="st-badge tone-blue">{roleName}</span>
+              </div>
+
+              <div className="st-row">
+                <span className="st-row-icon tone-green"><RiShieldCheckLine size={18} /></span>
+                <div className="st-row-info">
+                  <div className="st-row-title">Two-factor authentication</div>
+                  <div className="st-row-sub">Managed by Zoho Catalyst Authentication</div>
+                </div>
+                <span className="st-badge tone-green">Enabled</span>
+              </div>
+
+              <div className="st-row">
+                <span className="st-row-icon tone-sky"><RiComputerLine size={18} /></span>
+                <div className="st-row-info">
+                  <div className="st-row-title">Active session</div>
+                  <div className="st-row-sub">
+                    Signed in as {user?.email_id}
+                    <span className="st-session">{browser.icon} {browser.name} · {formatDateTime(new Date())}</span>
+                  </div>
+                </div>
+                <span className="st-badge tone-green">This device</span>
+              </div>
+
+              <div className="st-danger">
+                <div>
+                  <div className="st-row-title">Sign out</div>
+                  <div className="st-row-sub">End your session on this browser. You will need to sign in again.</div>
+                </div>
+                <button className="btn btn-danger" onClick={handleLogout}><RiLogoutBoxRLine size={15} /> Log out</button>
+              </div>
+            </>
+          )}
+        </section>
       </div>
-      <button
-        className="btn btn-secondary"
-        style={{ fontSize: 13, whiteSpace: 'nowrap' }}
-        onClick={handleResetPassword}
-        disabled={resetting}
-      >
-        {resetting ? 'Sending...' : 'Send Reset Link'}
-      </button>
-    </div>
 
-    <div className="settings-divider" />
-
-    <div className="security-item">
-      <div className="security-item-info">
-        <div className="security-item-title">Account Role</div>
-        <div className="security-item-sub">
-          Your current role in KeyShare
-        </div>
-      </div>
-      <span className="badge badge-info" style={{ fontSize: 13, padding: '4px 12px' }}>
-        {user?.role_details?.role_name || 'Employee'}
-      </span>
-    </div>
-
-    <div className="settings-divider" />
-
-    <div className="security-item">
-      <div className="security-item-info">
-        <div className="security-item-title">Two Factor Auth</div>
-        <div className="security-item-sub">
-          Managed by Zoho Catalyst Authentication
-        </div>
-      </div>
-      <span className="badge badge-success">Enabled</span>
-    </div>
-
-    <div className="settings-divider" />
-
-    <div className="security-item">
-        <div className="security-item-info">
-    <div className="security-item-title">Active Session</div>
-    <div className="security-item-sub">
-      Logged in as {user?.email_id}
-      <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
-        {getBrowser().icon} {getBrowser().name} · {formatDateTime(new Date())}
-      </div>
-    </div>
-  </div>
-      <button
-        className="btn btn-danger"
-        style={{ fontSize: 13, whiteSpace: 'nowrap' }}
-        onClick={handleLogout}
-      >
-        Logout
-      </button>
-    </div>
-  </div>
-)}
-        </div>
-      </div>
-       {showCropper && cropSrc && (
+      {showCropper && cropSrc && (
         <ImageCropper
           imageSrc={cropSrc}
           onCropDone={(blob) => uploadImage(blob)}

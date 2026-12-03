@@ -15,7 +15,7 @@ const ProtectedRoute = ({ children }) => {
         minHeight: '100vh',
         background: '#f8fafc'
       }}>
-        <p style={{ color: '#475569', fontSize: 14 }}>Loading KeyShare...</p>
+        <p style={{ color: '#475569', fontSize: 14 }}>Loading CRED 360...</p>
       </div>
     );
   }

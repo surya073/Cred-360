@@ -21,7 +21,15 @@ function inline(str, keyPrefix, mentionRe) {
     { re: /~(?!\s)([^~\n]+?)(?<!\s)~/,                            node: (m, k) => <del key={k}>{inline(m[1], k, mentionRe)}</del> },
     { re: URL_RE,                                                 node: (m, k) => <a key={k} href={m[0]} target="_blank" rel="noreferrer noopener" className="chat-link">{m[0]}</a> },
   ];
-  if (mentionRe) rules.push({ re: mentionRe, node: (m, k) => <span key={k} className="md-mention">{m[0]}</span> });
+  // mentionRe is { re, self }: `self` holds the lower-cased names that mean "me" (my name, all, everyone)
+  if (mentionRe && mentionRe.re) {
+    rules.push({
+      re: mentionRe.re,
+      node: (m, k) => (
+        <span key={k} className={`md-mention${mentionRe.self.has(m[0].slice(1).toLowerCase()) ? ' md-mention-me' : ''}`}>{m[0]}</span>
+      ),
+    });
+  }
 
   const out = [];
   let rest = str;
@@ -85,11 +93,13 @@ function toBlocks(text) {
   return blocks;
 }
 
-const Markdown = ({ text, names }) => {
+const Markdown = ({ text, names, self }) => {
   const mentionRe = React.useMemo(() => {
     const list = (names || []).filter(Boolean).sort((a, b) => b.length - a.length).map(escapeRe);
-    return list.length ? new RegExp(`@(?:${list.join('|')})(?![\\w])`, 'i') : null;
-  }, [names]);
+    return list.length
+      ? { re: new RegExp(`@(?:${list.join('|')})(?![\\w])`, 'i'), self: new Set((self || []).map((n) => String(n).toLowerCase())) }
+      : null;
+  }, [names, self]);
 
   const blocks = React.useMemo(() => toBlocks(text), [text]);
 

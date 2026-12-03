@@ -3,7 +3,7 @@ import {
   RiDeleteBin6Line, RiFolderSharedLine, RiFolderForbidLine, RiUserFollowLine,
   RiUserUnfollowLine, RiPlayCircleLine, RiEyeLine, RiLockLine, RiShieldUserLine,
   RiShieldCheckLine, RiMailSendLine, RiUserForbidLine, RiUserSettingsLine,
-  RiHistoryLine, RiTeamFill, RiAlarmWarningLine,
+  RiHistoryLine, RiTeamFill, RiAlarmWarningLine, RiAtLine,
 } from 'react-icons/ri';
 
 // Tabs in the notification panel.
@@ -30,6 +30,8 @@ export const TYPE_META = {
   external_share_viewed:   { icon: RiEyeLine,           label: 'Link opened',           module: 'Sharing',  category: 'sharing', priority: 'success' },
 
   // Teams
+  chat_mention:            { icon: RiAtLine,            label: 'Mentioned you',         module: 'Chat',     category: 'teams',   priority: 'info' },
+  chat_mention_all:        { icon: RiAtLine,            label: 'Mentioned everyone',    module: 'Chat',     category: 'teams',   priority: 'info' },
   team_created:            { icon: RiTeamFill,          label: 'Team created',          module: 'Teams',    category: 'teams',   priority: 'success' },
   team_added:              { icon: RiTeamLine,          label: 'Added to team',         module: 'Teams',    category: 'teams',   priority: 'success' },
   member_added:            { icon: RiUserFollowLine,    label: 'Added to team',         module: 'Teams',    category: 'teams',   priority: 'success' },
@@ -77,6 +79,8 @@ export const getTargetRoute = (n) => {
     case 'team_created': case 'team_added': case 'member_added': case 'team_member_joined': case 'member_removed':
     case 'team_member_left': case 'team_updated': case 'team_status_changed': case 'permissions_updated':
       return n.ref_id ? `/teams?highlight=${n.ref_id}` : '/teams';
+    case 'chat_mention': case 'chat_mention_all':
+      return n.ref_id ? `/chat?c=${encodeURIComponent(n.ref_id)}` : '/chat';
     case 'team_deleted':
       return '/teams';
     case 'external_share_viewed': case 'external_share_locked':

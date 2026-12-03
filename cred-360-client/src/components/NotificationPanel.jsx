@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import axios from '../services/api';
 import {
@@ -11,6 +12,7 @@ import { formatRelative, dateKey, todayKey } from '../utils/dateHelper';
 import {
   CATEGORIES, getMeta, getPriority, getTargetRoute, initialsOf, avatarColor,
 } from '../utils/notificationMeta';
+import CloseButton from './CloseButton';
 
 const API = '/server/cred_360_people_function';
 const PAGE_SIZE = 12;
@@ -54,7 +56,11 @@ const SkeletonList = () => (
   </div>
 );
 
-const NotificationPanel = ({ onClose }) => {
+const EXIT_MS = 420; // keep in sync with the drawer transition in styles/notif-drawer.css
+
+// Right-hand offcanvas. Navbar keeps it mounted while `open` goes false so it can slide out,
+// then unmounts it on onExited.
+const NotificationPanel = ({ open: isOpen = true, onOpened, onClose, onExited }) => {
   const { user } = useAuth();
   const isAdmin = /admin/i.test(user?.role_details?.role_name || '');
   const {
@@ -69,17 +75,34 @@ const NotificationPanel = ({ onClose }) => {
 
   const panelRef = useRef(null);
   const navigate = useNavigate();
+  const [shown, setShown] = useState(false);
 
   // Make sure the feed is reasonably fresh whenever the panel opens (the socket keeps it live otherwise).
   useEffect(() => { refresh(); }, [refresh]);
 
+  // Slide in right after mounting, slide out when closed. Reading the layout first commits the
+  // off-screen position, so the transition runs even within the same frame.
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      setShown(false);
+      const t = setTimeout(() => onExited?.(), EXIT_MS);
+      return () => clearTimeout(t);
+    }
+    onOpened?.();
+    panelRef.current?.getBoundingClientRect();
+    setShown(true);
+    return undefined;
+  }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
-    const handler = (e) => { if (panelRef.current && !panelRef.current.contains(e.target)) onClose(); };
+    if (!isOpen) return undefined;
     const esc = (e) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('mousedown', handler);
     document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('mousedown', handler); document.removeEventListener('keydown', esc); };
-  }, [onClose]);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    panelRef.current?.focus({ preventScroll: true });
+    return () => { document.removeEventListener('keydown', esc); document.body.style.overflow = prevOverflow; };
+  }, [isOpen, onClose]);
 
   const loadOrg = useCallback(async () => {
     setOrg(o => ({ ...o, loading: true }));
@@ -131,8 +154,10 @@ const NotificationPanel = ({ onClose }) => {
   const hasMore = visibleCount < filtered.length;
   const idsOf = (list) => list.map(n => n.id);
 
-  return (
-    <div className="notif-panel" ref={panelRef} role="dialog" aria-label="Notifications">
+  return createPortal(
+    <div className={`notif-drawer-root ${shown ? 'is-open' : ''}`}>
+    <div className="notif-drawer-backdrop" onClick={onClose} aria-hidden="true" />
+    <div className="notif-panel notif-drawer" ref={panelRef} role="dialog" aria-modal="true" aria-label="Notifications" tabIndex={-1}>
       {/* ── Header ── */}
       <div className="notif-header">
         <div className="notif-header-title">
@@ -145,7 +170,7 @@ const NotificationPanel = ({ onClose }) => {
             onClick={() => (scope === 'org' ? loadOrg() : refresh({ manual: true }))}
             title="Refresh" aria-label="Refresh notifications"
           ><RiRefreshLine size={14} /></button>
-          <button className="notif-icon-btn" onClick={onClose} title="Close" aria-label="Close notifications"><RiCloseLine size={14} /></button>
+          <CloseButton onClick={onClose} label="Close notifications" />
         </div>
       </div>
 
@@ -261,6 +286,8 @@ const NotificationPanel = ({ onClose }) => {
         <button className="notif-footer-btn" onClick={onClose}>Close</button>
       </div>
     </div>
+    </div>,
+    document.body
   );
 };
 

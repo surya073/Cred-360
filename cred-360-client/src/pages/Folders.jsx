@@ -1,16 +1,21 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import axios from '../services/api';
+import useAutoHide from '../utils/useAutoHide';
+import { formatDate, formatDateTime } from '../utils/dateHelper';
 import {
   RiFolderLine, RiAddLine, RiEditLine, RiDeleteBinLine,
   RiRefreshLine, RiSearchLine, RiFolderOpenLine,
   RiKeyLine, RiShareLine, RiArrowLeftLine,
-  RiLockLine, RiEyeLine, RiEyeOffLine,
-  RiFileCopyLine, RiTimeLine, RiArrowRightSLine,
+  RiLockLine,
+  RiTimeLine, RiArrowRightSLine,
   RiArrowDownSLine, RiSubtractLine,RiPauseCircleLine 
 } from 'react-icons/ri';
 import Toast, { useToast } from '../components/Toast';
 import FolderShareModal from '../components/FolderShareModal';
 import { useShareNotif } from '../context/ShareNotifContext';
+import SecretField from '../components/SecretField';
+import CloseButton from '../components/CloseButton';
+import { Num } from '../components/Skeleton';
 
 const API = '/server/cred_360_function';
 const CATEGORIES = ['General','Social Media','Banking','Email','Work','Shopping','Other'];
@@ -110,7 +115,6 @@ const Folders = () => {
   const [activeFolder, setActiveFolder] = useState(null);
   const [expandedIds, setExpandedIds]   = useState(new Set());
   const [visibleIds, setVisibleIds]     = useState({});
-  const [copied, setCopied]             = useState('');
 
   const [categories, setCategories] = useState([]);
 
@@ -133,9 +137,11 @@ const Folders = () => {
   const [activeTab, setActiveTab]               = useState('my');
   const [sharedFolders, setSharedFolders]       = useState([]);
   const [sharedLoading, setSharedLoading]       = useState(false);
+  const [sharedFetched, setSharedFetched]       = useState(false); // shared list loads on first visit to the tab
   const [activeFolderShared, setActiveFolderShared] = useState(null);
   const [sharedVisible, setSharedVisible]           = useState({});
-  const [sharedCopied, setSharedCopied]             = useState('');
+  useAutoHide(visibleIds, setVisibleIds);
+  useAutoHide(sharedVisible, setSharedVisible);
   const [deleteSharedPwId, setDeleteSharedPwId]     = useState(null);
 
 const fetchData = useCallback(async () => {
@@ -170,6 +176,7 @@ const fetchData = useCallback(async () => {
       console.log('Shared folders error:', e.message);
     } finally {
       setSharedLoading(false);
+      setSharedFetched(true);
     }
   }, []);
 
@@ -186,14 +193,21 @@ const fetchData = useCallback(async () => {
 
   const handleTabChange = async (tab) => {
     setActiveTab(tab);
-    if (tab === 'shared') {
-      await axios.post(`${API}/api/shares/mark-viewed`, { type: 'folders' });
-      refresh();
-    }
+    if (tab === 'shared') setTimeout(refresh, 1500);
   };
 
   // Root folders only (for tree top level)
   const rootFolders = folders.filter(f => !f.parent_folder_id || f.parent_folder_id === '');
+
+  // open with something to look at: the first folder that has content (or just the first), wide screens only
+  useEffect(() => {
+    if (loading || activeFolder || activeTab !== 'my' || rootFolders.length === 0) return;
+    if (typeof window !== 'undefined' && window.innerWidth <= 900) return;
+    const withContent = rootFolders.find(f => passwords.some(p => String(p.folder_id) === String(f.ROWID)));
+    const first = withContent || rootFolders[0];
+    if (first) { setActiveFolder(first); setExpandedIds(prev => new Set(prev).add(String(first.ROWID))); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, folders, passwords, activeTab]);
   const filteredRoots = rootFolders.filter(f => f.name?.toLowerCase().includes(search.toLowerCase()));
 
   // Sub-folders of active folder
@@ -296,7 +310,7 @@ const fetchData = useCallback(async () => {
     setPwForm({
       name: pw.name || '', category: pw.category || 'General',
       web_account: pw.web_account || '', username: pw.username || '',
-      password: pw.password || '', url: pw.url || '', notes: pw.notes || '',
+      password: '', url: pw.url || '', notes: pw.notes || '',
     });
     setShowPwModal(true);
   };
@@ -319,13 +333,13 @@ const fetchData = useCallback(async () => {
     setPwForm({
       name: pw.name || '', category: pw.category || 'General',
       web_account: pw.web_account || '', username: pw.username || '',
-      password: pw.password || '', url: pw.url || '', notes: pw.notes || '',
+      password: '', url: pw.url || '', notes: pw.notes || '',
     });
     setShowPwModal(true);
   };
 
   const handleSavePw = async () => {
-    if (!pwForm.name || !pwForm.password) return toast.error('Name and password required.');
+    if (!pwForm.name || (!editPw && !pwForm.password)) return toast.error('Name and password required.');
     setSavingPw(true);
     try {
       const folderIdToUse = editPw?.isSharedEdit ? (editPw.folder_id || '') : activeFolder.ROWID;
@@ -353,12 +367,6 @@ const fetchData = useCallback(async () => {
     }
   };
 
-  const toggleVisible = (id) => setVisibleIds(prev => ({ ...prev, [id]: !prev[id] }));
-  const copyPw = (text, id) => {
-    navigator.clipboard.writeText(text);
-    setCopied(id);
-    setTimeout(() => setCopied(''), 1500);
-  };
 
   // ── Shared folder detail ───────────────────────────────────────────────────
   if (activeFolderShared) {
@@ -378,7 +386,7 @@ const fetchData = useCallback(async () => {
               <p className="page-subtitle">
                 {activeFolderShared.passwords?.length || 0} passwords ·{' '}
                 {activeFolderShared.expiry
-                  ? `Expires ${new Date(activeFolderShared.expiry.replace(' ','T')+'Z').toLocaleString()}`
+                  ? `Expires ${formatDateTime(activeFolderShared.expiry)}`
                   : 'Never expires'}
                 {activeFolderShared.is_active === false && (
                   <span className="badge badge-danger" style={{ fontSize: 11, marginLeft: 8 }}>
@@ -408,16 +416,7 @@ const fetchData = useCallback(async () => {
                         {inactive ? (
                           <div className="pw-field"><span className="pw-value blurred-field">••••••••</span></div>
                         ) : (
-                          <div className="pw-field">
-                            <span className="pw-value">{sharedVisible[pw.ROWID] ? pw.password : '••••••••'}</span>
-                            <button className="icon-btn" onClick={() => setSharedVisible(p => ({ ...p, [pw.ROWID]: !p[pw.ROWID] }))}>
-                              {sharedVisible[pw.ROWID] ? <RiEyeOffLine size={13}/> : <RiEyeLine size={13}/>}
-                            </button>
-                            <button className="icon-btn" onClick={() => { navigator.clipboard.writeText(pw.password); setSharedCopied(pw.ROWID); setTimeout(() => setSharedCopied(''), 1500); }}>
-                              <RiFileCopyLine size={13}/>
-                            </button>
-                            {sharedCopied === pw.ROWID && <span className="copied-badge">Copied!</span>}
-                          </div>
+                          <SecretField passwordId={pw.ROWID} size={13} onError={toast.error} />
                         )}
                       </td>
                       <td className="td-muted">{inactive ? '—' : (pw.url ? <a href={pw.url} target="_blank" rel="noreferrer" className="td-link">{pw.url.replace(/^https?:\/\//,'').slice(0,22)}</a> : '—')}</td>
@@ -460,8 +459,8 @@ const fetchData = useCallback(async () => {
           <h1 className="page-title">Folders</h1>
           <p className="page-subtitle">
             {activeTab === 'my'
-              ? `${folders.length} folders`
-              : `${sharedFolders.length} folders shared with you`}
+              ? <><Num loading={loading}>{folders.length}</Num> folders</>
+              : <><Num loading={sharedLoading}>{sharedFolders.length}</Num> folders shared with you</>}
           </p>
         </div>
         <div className="flex gap-8">
@@ -480,11 +479,11 @@ const fetchData = useCallback(async () => {
       <div className="pw-tabs">
         <button className={`pw-tab ${activeTab === 'my' ? 'active' : ''}`} onClick={() => setActiveTab('my')}>
           <RiFolderLine size={15} /> My Folders
-          <span className="pw-tab-count">{folders.length}</span>
+          <span className="pw-tab-count"><Num loading={loading}>{folders.length}</Num></span>
         </button>
         <button className={`pw-tab ${activeTab === 'shared' ? 'active' : ''}`} onClick={() => handleTabChange('shared')}>
           <RiShareLine size={15} /> Shared With Me
-          <span className="pw-tab-count">{sharedFolders.length}</span>
+          {(sharedFetched || sharedLoading) && <span className="pw-tab-count"><Num loading={sharedLoading}>{sharedFolders.length}</Num></span>}
         </button>
       </div>
 
@@ -704,16 +703,7 @@ const fetchData = useCallback(async () => {
                                 <td><span className="badge badge-info">{pw.category || 'General'}</span></td>
                                 <td className="td-muted">{pw.username || '—'}</td>
                                 <td>
-                                  <div className="pw-field">
-                                    <span className="pw-value">{visibleIds[pw.ROWID] ? pw.password : '••••••••'}</span>
-                                    <button className="icon-btn" onClick={() => toggleVisible(pw.ROWID)}>
-                                      {visibleIds[pw.ROWID] ? <RiEyeOffLine size={13}/> : <RiEyeLine size={13}/>}
-                                    </button>
-                                    <button className="icon-btn" onClick={() => copyPw(pw.password, pw.ROWID)}>
-                                      <RiFileCopyLine size={13}/>
-                                    </button>
-                                    {copied === pw.ROWID && <span className="copied-badge">Copied!</span>}
-                                  </div>
+                                  <SecretField passwordId={pw.ROWID} size={13} onError={toast.error} />
                                 </td>
                                 <td className="td-muted">
                                   {pw.url
@@ -793,7 +783,7 @@ const fetchData = useCallback(async () => {
                   <div className="folder-card-meta"><RiKeyLine size={13}/>{sf.password_count} passwords</div>
                   <div className="folder-card-meta" style={{ marginTop: 4 }}>
                     <RiTimeLine size={13}/>
-                    {sf.expiry ? `Expires ${new Date(sf.expiry.replace(' ','T')+'Z').toLocaleDateString()}` : 'Never expires'}
+                    {sf.expiry ? `Expires ${formatDate(sf.expiry)}` : 'Never expires'}
                   </div>
                 </div>
                 );
@@ -809,7 +799,7 @@ const fetchData = useCallback(async () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">{editFolder ? 'Edit Folder' : 'New Folder'}</h2>
-              <button className="modal-close" onClick={() => setShowFolderModal(false)}>✕</button>
+              <CloseButton onClick={() => setShowFolderModal(false)} />
             </div>
             <div className="modal-body">
               <div className="form-group" style={{ marginBottom: 14 }}>
@@ -853,7 +843,7 @@ const fetchData = useCallback(async () => {
           <div className="modal" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">{editPw ? 'Edit Password' : `Add to "${activeFolder?.name}"`}</h2>
-              <button className="modal-close" onClick={() => setShowPwModal(false)}>✕</button>
+              <CloseButton onClick={() => setShowPwModal(false)} />
             </div>
             <div className="modal-body">
               <div className="form-grid">
@@ -876,7 +866,7 @@ const fetchData = useCallback(async () => {
                 </div>
                 <div className="form-group">
                   <label className="form-label">Password *</label>
-                  <input className="form-input" type="password" placeholder="Password" value={pwForm.password} onChange={e => setPwForm(f => ({ ...f, password: e.target.value }))} />
+                  <input className="form-input" type="password" autoComplete="new-password" placeholder={editPw ? 'Leave blank to keep the current password' : 'Password'} value={pwForm.password} onChange={e => setPwForm(f => ({ ...f, password: e.target.value }))} />
                 </div>
                 <div className="form-group form-full">
                   <label className="form-label">URL</label>
@@ -907,7 +897,7 @@ const fetchData = useCallback(async () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Delete Folder</h2>
-              <button className="modal-close" onClick={() => setDeleteId(null)}>✕</button>
+              <CloseButton onClick={() => setDeleteId(null)} />
             </div>
             <div className="modal-body">
               <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
@@ -927,7 +917,7 @@ const fetchData = useCallback(async () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Delete Password</h2>
-              <button className="modal-close" onClick={() => setDeletePwId(null)}>✕</button>
+              <CloseButton onClick={() => setDeletePwId(null)} />
             </div>
             <div className="modal-body">
               <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>Are you sure you want to delete this password?</p>
@@ -945,7 +935,7 @@ const fetchData = useCallback(async () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Delete Shared Password</h2>
-              <button className="modal-close" onClick={() => setDeleteSharedPwId(null)}>✕</button>
+              <CloseButton onClick={() => setDeleteSharedPwId(null)} />
             </div>
             <div className="modal-body">
               <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>

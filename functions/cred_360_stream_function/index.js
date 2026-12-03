@@ -32,23 +32,42 @@ async function currentUser(req, catalystApp) {
   try { return await catalystApp.userManagement().getCurrentUser(); } catch { return null; }
 }
 
+// Membership rarely changes, and presence/ping calls are frequent: remember answers for 15s (in line
+// with the chat function's short membership cache, so a removed member stops quickly) so most
+// pings skip the Data Store query. Failed lookups are never cached.
+const memberCache = new Map(); // `${team}:${user}` -> { ok, exp }
 async function isTeamMember(catalystApp, user, teamId) {
   if (user?.role_details?.role_name === ADMIN_ROLE) return true;
+  const key = `${teamId}:${user.user_id}`;
+  const hit = memberCache.get(key);
+  if (hit && hit.exp > Date.now()) return hit.ok;
+  let failed = false;
   const rows = await catalystApp.zcql().executeZCQLQuery(
     `SELECT ROWID FROM TeamMembers WHERE team_id = '${teamId}' AND user_id = '${user.user_id}' LIMIT 1`
-  ).catch(() => []);
-  return rows.length > 0;
+  ).catch(() => { failed = true; return []; });
+  const ok = rows.length > 0;
+  if (failed) return ok;
+  if (memberCache.size > 5000) memberCache.clear();
+  memberCache.set(key, { ok, exp: Date.now() + 15 * 1000 });
+  return ok;
 }
 
-// tiny per-instance limiter: 60 pings / minute / user
-const hits = new Map();
-const limited = (userId) => {
+// Tiny per-instance limiter, fixed one-minute windows (constant memory per user). Typing and
+// presence have their own budget, so fast typing can never use up the budget of the pings that
+// matter most: "new message" and "you have a notification".
+const LIMITS = { chatter: 60, important: 60 };
+const hits = new Map(); // `${bucket}:${user}` -> { n, reset }
+const limited = (userId, bucket = 'important') => {
   const now = Date.now();
-  const arr = (hits.get(userId) || []).filter(t => now - t < 60000);
-  arr.push(now);
-  hits.set(userId, arr);
-  if (hits.size > 5000) hits.clear();
-  return arr.length > 60;
+  const key = `${bucket}:${userId}`;
+  let b = hits.get(key);
+  if (!b || b.reset <= now) {
+    if (hits.size > 5000) hits.clear();
+    b = { n: 0, reset: now + 60000 };
+    hits.set(key, b);
+  }
+  b.n += 1;
+  return b.n > LIMITS[bucket];
 };
 
 // Connection details for the browser WebSocket client.
@@ -84,18 +103,27 @@ app.post('/api/ping', async (req, res) => {
     if (!DataStreamsAdmin) return res.json({ success: false, reason: loadError || 'sdk unavailable' });
 
     const teamId = String(req.body?.team_id ?? '');
-    const t = req.body?.t === 'read' ? 'read' : 'msg';
+    const t = ['read', 'pres', 'typing'].includes(req.body?.t) ? req.body.t : 'msg';
     const id = String(req.body?.id ?? '');
-    if (!ID_RE.test(teamId) || (id && !ID_RE.test(id))) {
+    // A team id, or a one-to-one conversation key "dm-<low>-<high>" (Quick Chat).
+    const dm = /^dm-(\d{1,20})-(\d{1,20})$/.exec(teamId);
+    if ((!dm && !ID_RE.test(teamId)) || (id && !ID_RE.test(id))) {
       return res.status(400).json({ success: false, error: 'Invalid ping' });
     }
-    if (limited(String(user.user_id))) return res.status(429).json({ success: false, error: 'Slow down' });
-    if (!(await isTeamMember(catalystApp, user, teamId))) {
+    if (limited(String(user.user_id), t === 'typing' || t === 'pres' ? 'chatter' : 'important')) {
+      return res.status(429).json({ success: false, error: 'Slow down' });
+    }
+    if (dm) {
+      const me = String(user.user_id);
+      if (dm[1] === dm[2] || (dm[1] !== me && dm[2] !== me)) return res.status(403).json({ success: false, error: 'Not part of this conversation' });
+    } else if (!(await isTeamMember(catalystApp, user, teamId))) {
       return res.status(403).json({ success: false, error: 'Not a member of this team' });
     }
 
     const payload = { t, team_id: teamId, uid: String(user.user_id) };
     if (id) payload.id = id;
+    // presence heartbeat / sign-off, and "is typing" / "stopped typing" (content-free, no text)
+    if (t === 'pres' || t === 'typing') payload.on = req.body?.on === 0 ? 0 : 1;
     await streamsFor(req).publishData(CHANNEL, JSON.stringify(payload));
     res.json({ success: true });
   } catch (e) {

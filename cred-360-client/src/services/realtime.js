@@ -18,6 +18,17 @@ const RETRY_MIN_MS = 15000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 const DOWN_REBUILD_MS = 45000; // stay-down time after which a brand-new socket is built
 
+// A socket can report "open" yet never deliver anything (seen after a page load, and on long-lived tabs):
+// no close/error fires, so nothing in the library tells us. To catch it, the leader tab pings ITSELF
+// and expects the echo (the channel broadcasts to every subscriber, including the sender). No echo
+// means the socket is dead: build a fresh one (new token), exactly what a page reload would do.
+const SELFTEST_DELAY_MS = 2500;          // after "open": let the subscription settle first
+const SELFTEST_WAIT_MS = 12000;          // how long to wait for ANY event (the echo can queue behind others)
+const SELFTEST_EVERY_MS = 5 * 60 * 1000; // re-check while the tab is visible and the stream has been quiet (each test is one API call)
+const SELFTEST_MIN_GAP_MS = 3 * 60 * 1000; // never test more often than this (also bounds the API cost)
+const SELFTEST_SKIP_IF_EVENT_MS = 45 * 1000; // an event this recent already proves the socket works: no need to test
+const REBUILD_BACKOFF_AFTER = 3;         // consecutive failed self-tests before we back off hard
+
 let socket = null;
 let live = false;
 let myId = null;
@@ -28,6 +39,17 @@ let watchdog = null;
 let wanted = false;       // connect() was called and disconnect() hasn't been
 let isLeader = false;     // this tab owns the socket
 let releaseLock = null;
+let testDelay = null;     // timer: start the self-test
+let testWait = null;      // timer: the echo didn't arrive
+let testPending = false;  // a self-test ping is out and its echo hasn't arrived yet
+let lastTestAt = 0;
+let testPeriodic = null;
+let failedTests = 0;      // consecutive self-tests that got no echo
+let lastEventAt = Date.now(); // last time ANY stream event reached this browser (leader or relayed to a follower)
+
+// How long since the stream last delivered anything. A deaf socket delivers nothing at all, so a long
+// silence is the signal to verify the connection.
+export const msSinceEvent = () => Date.now() - lastEventAt;
 
 const handlers = new Set();
 const liveHandlers = new Set();
@@ -49,7 +71,8 @@ if (channel) {
   channel.onmessage = (e) => {
     const m = e.data || {};
     if (m.type === 'hello' && isLeader) channel.postMessage({ type: 'live', v: live });
-    else if (m.type === 'ping' && !isLeader) deliver(m.p);
+    else if (m.type === 'verify' && isLeader) runSelfTest(false);
+    else if (m.type === 'ping' && !isLeader) { lastEventAt = Date.now(); deliver(m.p); }
     else if (m.type === 'live' && !isLeader) setLive(!!m.v);
   };
 }
@@ -65,6 +88,68 @@ function scheduleRetry() {
   retryTimer = setTimeout(() => { retryTimer = null; open(); }, retryMs);
   retryMs = Math.min(retryMs * 2, RETRY_MAX_MS); // back off hard while the stream is unavailable
 }
+
+function clearSelfTest() {
+  clearTimeout(testDelay); testDelay = null;
+  clearTimeout(testWait); testWait = null;
+  testPending = false;
+}
+
+let recovered = false; // the socket was rebuilt after a failed self-test; tell consumers to catch up once it works
+
+// Throw the current socket away and connect again with a fresh token (what a page reload does).
+function rebuild() {
+  if (!wanted || !isLeader) return;
+  clearSelfTest();
+  clearTimeout(watchdog); watchdog = null;
+  const s = socket;
+  socket = null;
+  try { s?.close(); } catch (e) { /* ignore */ }
+  setLive(false);
+  recovered = true;
+  clearTimeout(retryTimer); retryTimer = null;
+  if (failedTests >= REBUILD_BACKOFF_AFTER) {
+    // keeps failing (stream down, blocked network...): back off instead of hammering the API
+    const wait = Math.min(30000 * 2 ** (failedTests - REBUILD_BACKOFF_AFTER), 10 * 60 * 1000);
+    retryTimer = setTimeout(() => { retryTimer = null; open(); }, wait);
+    return;
+  }
+  open();
+}
+
+// Ping myself and wait for the echo. Leader only, at most once a minute.
+function runSelfTest(force = false) {
+  if (!wanted || !isLeader || !socket || !live || testPending || !myId) return;
+  const nowMs = Date.now();
+  if (!force && (nowMs - lastTestAt < SELFTEST_MIN_GAP_MS || nowMs - lastEventAt < SELFTEST_SKIP_IF_EVENT_MS)) return;
+  lastTestAt = nowMs;
+  testPending = true;
+  const s = socket;
+  clearTimeout(testWait);
+  testWait = setTimeout(() => {
+    testWait = null;
+    if (!testPending || socket !== s) return;
+    testPending = false;
+    failedTests += 1;
+    rebuild();
+  }, SELFTEST_WAIT_MS);
+  axios.post(`${STREAM_API}/api/ping/notify`, { to: [myId] }).catch(() => {
+    // couldn't even publish (offline, rate limited): that says nothing about the socket, so don't judge it
+    if (socket === s) { clearTimeout(testWait); testWait = null; testPending = false; }
+  });
+}
+
+// Ask for a connection check now (rate limited inside). Any tab may call it; the tab that owns the
+// socket does the work. Used by an open chat when the stream has been silent for a while.
+export function verifyRealtime() {
+  if (isLeader) runSelfTest(false);
+  else if (channel) channel.postMessage({ type: 'verify' });
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) verifyRealtime(); });
+}
+if (typeof window !== 'undefined') window.addEventListener('online', () => runSelfTest(true));
 
 async function open() {
   if (!wanted || !isLeader || socket || starting) return;
@@ -94,20 +179,39 @@ async function open() {
     };
 
     s.on('open', () => {
+      if (socket !== s) return; // a socket we already replaced
       clearTimeout(watchdog);
       s.subscribe('0');
       retryMs = RETRY_MIN_MS;
+      lastEventAt = Date.now(); // a fresh connection isn't "silent" yet
       setLive(true);
+      // Prove the connection really delivers (see the self-test notes above). The library's first
+      // attempt is rejected right after "open" (key_mismatch), which cancels this via down().
+      clearSelfTest();
+      testDelay = setTimeout(() => { testDelay = null; runSelfTest(true); }, SELFTEST_DELAY_MS);
+      if (!testPeriodic) testPeriodic = setInterval(() => { if (!document.hidden) runSelfTest(false); }, SELFTEST_EVERY_MS);
     });
     s.on('message', (evt) => {
+      if (socket !== s) return; // late event from a socket we already replaced
       try { s.sendAck(); } catch (e) { /* ignore */ }
       let p = null;
       try { p = typeof evt?.data === 'string' ? JSON.parse(evt.data) : evt?.data; } catch (e) { /* ignore */ }
+      lastEventAt = Date.now();
+      // ANY event proves the subscription is delivering: a deaf socket receives nothing at all, and my own
+      // echo can queue behind other people's events, so waiting for it specifically caused false alarms.
+      if (testPending) {
+        clearTimeout(testWait); testWait = null; testPending = false;
+        failedTests = 0;
+        if (recovered) { // we were deaf for a while: let consumers refetch what they may have missed
+          recovered = false;
+          deliver({ t: 'notif', to: [myId], uid: 'system' });
+        }
+      }
       if (p && String(p.uid) === myId) return; // my own action echoing back
       deliver(p);
       if (channel) channel.postMessage({ type: 'ping', p });
     });
-    const down = () => { if (socket === s) { setLive(false); armWatchdog(); } };
+    const down = () => { if (socket === s) { clearSelfTest(); setLive(false); armWatchdog(); } };
     s.on('error', down);
     s.on('close', down);
     armWatchdog(); // also covers a socket that never opens at all
@@ -144,6 +248,8 @@ export function connect(userId) {
 
 export function disconnect() {
   clearTimeout(watchdog); watchdog = null;
+  clearSelfTest(); clearInterval(testPeriodic); testPeriodic = null;
+  failedTests = 0; recovered = false; lastTestAt = 0;
   wanted = false;
   clearTimeout(retryTimer); retryTimer = null;
   retryMs = RETRY_MIN_MS;

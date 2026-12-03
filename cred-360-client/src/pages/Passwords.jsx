@@ -1,15 +1,26 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import axios from '../services/api';
+import ViewToggle, { useViewMode } from '../components/ViewToggle';
+import { formatDate, formatDateTime } from '../utils/dateHelper';
 import {
   RiKeyLine, RiAddLine, RiEditLine, RiDeleteBinLine,
-  RiEyeLine, RiEyeOffLine, RiSearchLine, RiShareLine,
-  RiRefreshLine, RiLockLine, RiFileCopyLine, RiDownloadLine,
-  RiTimeLine, RiPauseCircleLine,
+  RiSearchLine, RiShareLine,
+  RiRefreshLine, RiLockLine, RiDownloadLine,
+  RiTimeLine, RiPauseCircleLine, RiStarLine, RiStarFill, RiSpyLine, RiShieldCheckLine,
 } from 'react-icons/ri';
 import ShareModal from '../components/ShareModal';
 import PasswordStrength from '../components/PasswordStrength';
 import Toast, { useToast } from '../components/Toast';
 import { useShareNotif } from '../context/ShareNotifContext';
+import SecretField from '../components/SecretField';
+import { generatePassword } from '../utils/secrets';
+import CloseButton from '../components/CloseButton';
+import { Num, SkelCards } from '../components/Skeleton';
+import BreachHint from '../components/BreachHint';
+import { useAuth } from '../context/AuthContext';
+import { useFavorites, useBreachResults } from '../hooks/useFavorites';
+import { runVaultBreachCheck, forgetBreachResult, formatCount } from '../utils/breach';
 
 const API = '/server/cred_360_function';
 
@@ -37,6 +48,7 @@ const Passwords = () => {
 
   // ── Core data ──
   const [passwords, setPasswords]     = useState([]);
+  const [pwView, setPwView]             = useViewMode('passwords', 'row'); // 'row' table or 'grid' cards
   const [folders, setFolders]         = useState([]);
   const [categories, setCategories]   = useState(FALLBACK_CATEGORIES);
   const [loading, setLoading]         = useState(true);
@@ -44,6 +56,7 @@ const Passwords = () => {
   // ── Table controls ──
   const [search, setSearch]   = useState('');
   const [sortBy, setSortBy]   = useState('newest');
+  const [listFilter, setListFilter] = useState('all'); // all | favorites | leaked | weak
   const [page, setPage]       = useState(1);
 
   // ── Modals ──
@@ -55,16 +68,68 @@ const Passwords = () => {
   const [sharePassword, setSharePassword] = useState(null);
 
   // ── Password visibility / copy ──
-  const [visibleIds, setVisibleIds] = useState({});
-  const [copied, setCopied]         = useState('');
 
   // ── Shared tab ──
   const [activeTab, setActiveTab]             = useState('my');
   const [sharedPasswords, setSharedPasswords] = useState([]);
   const [sharedLoading, setSharedLoading]     = useState(false);
-  const [sharedVisible, setSharedVisible]     = useState({});
-  const [sharedCopied, setSharedCopied]       = useState('');
+  const [sharedFetched, setSharedFetched]     = useState(false); // shared list loads on first visit to the tab
   const [deleteSharedItem, setDeleteSharedItem] = useState(null);
+
+  // ── Favourites (synced to the account) and leaked-password check ──
+  const { user } = useAuth();
+  const fav = useFavorites();
+  const breach = useBreachResults(user?.user_id);
+  const leakedCount = (id) => breach?.breached?.[String(id)] || 0;
+  const [checkingBreach, setCheckingBreach] = useState(false);
+
+  const toggleFav = async (id) => {
+    try { await fav.toggle(id); } catch (e) { toast.error(e.response?.data?.error || 'Could not update favourite'); }
+  };
+
+  const checkBreaches = async () => {
+    setCheckingBreach(true);
+    try {
+      const r = await runVaultBreachCheck(user?.user_id);
+      const n = Object.keys(r.breached).length;
+      if (n) {
+        toast.error(`${n} of ${r.checked} passwords were found in data breaches. Change them.`);
+        setListFilter('leaked'); setActiveTab('my'); setPage(1);
+      } else {
+        toast.success(`All ${r.checked} passwords checked. None found in known breaches.`);
+      }
+    } catch (e) {
+      toast.error(e.response?.data?.error || 'Breach check failed');
+    } finally {
+      setCheckingBreach(false);
+    }
+  };
+
+  const StarBtn = ({ id, name }) => {
+    const on = fav.isFav(id);
+    return (
+      <button
+        type="button"
+        className={`fav-star ${on ? 'on' : ''}`}
+        onClick={(e) => { e.stopPropagation(); toggleFav(id); }}
+        aria-pressed={on}
+        aria-label={on ? `Remove ${name} from favourites` : `Add ${name} to favourites`}
+        title={on ? 'Remove from favourites' : 'Add to favourites'}
+      >
+        {on ? <RiStarFill size={16} /> : <RiStarLine size={16} />}
+      </button>
+    );
+  };
+
+  const LeakBadge = ({ id }) => {
+    const n = leakedCount(id);
+    if (!n) return null;
+    return (
+      <span className="leak-badge" title={`Found in ${formatCount(n)} data breaches. Change this password.`}>
+        <RiSpyLine size={11} aria-hidden="true" /> Leaked
+      </span>
+    );
+  };
 
   // ── Category helpers ──
   const findCategory = (name) =>
@@ -120,20 +185,28 @@ const Passwords = () => {
   // ── Tab switch ──
   const handleTabChange = async (tab) => {
     setActiveTab(tab);
-    if (tab === 'shared') {
-      await axios.post(`${API}/api/shares/mark-viewed`, { type: 'passwords' });
-      refresh();
-    }
+    if (tab === 'shared' && listFilter === 'leaked') setListFilter('all');
+    // the server marks shares as viewed when the list loads; refresh the sidebar dot once that has happened
+    if (tab === 'shared') setTimeout(refresh, 1500);
   };
 
   // ── Export CSV ──
-  const exportCSV = () => {
+  const exportCSV = async () => {
+    if (!window.confirm('The export file will contain your passwords in plain text. Keep it somewhere safe and delete it when you are done. Continue?')) return;
+    let secrets = {};
+    try {
+      const res = await axios.post(`${API}/api/passwords/export`, {});
+      secrets = res.data?.secrets || {};
+    } catch (e) {
+      toast.error('Export failed: ' + (e.response?.data?.error || e.message));
+      return;
+    }
     const headers = ['Name', 'Category', 'Username', 'Password', 'URL', 'Notes', 'Folder', 'Expiry Date'];
     const rows = passwords.map(p => [
       p.name        || '',
       p.category    || '',
       p.username    || '',
-      p.password    || '',
+      secrets[p.ROWID] || '',
       p.url         || '',
       p.notes       || '',
       getFolderName(p.folder_id) || '',
@@ -146,7 +219,7 @@ const Passwords = () => {
     const url  = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href     = url;
-    link.download = `keyshare-passwords-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `cred360-passwords-${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
     URL.revokeObjectURL(url);
     toast.success('Passwords exported successfully!');
@@ -155,7 +228,12 @@ const Passwords = () => {
   // ── Derived: only root-level passwords (no folder) for My Passwords tab ──
   const myPasswords = passwords.filter(p => !p.folder_id || p.folder_id === '');
 
-  const filtered = myPasswords
+  // "All" lists unfiled passwords (folders have their own page); Favourites and Leaked search every password.
+  const filtered = (listFilter === 'all' ? myPasswords : passwords)
+    .filter(p => listFilter === 'favorites' ? fav.isFav(p.ROWID)
+      : listFilter === 'leaked' ? leakedCount(p.ROWID) > 0
+      : listFilter === 'weak' ? p.strength === 'weak'
+      : true)
     .filter(p =>
       p.name?.toLowerCase().includes(search.toLowerCase())     ||
       p.username?.toLowerCase().includes(search.toLowerCase()) ||
@@ -163,11 +241,17 @@ const Passwords = () => {
       p.url?.toLowerCase().includes(search.toLowerCase())
     )
     .sort((a, b) => {
+      const pin = Number(fav.isFav(b.ROWID)) - Number(fav.isFav(a.ROWID)); // favourites first
+      if (pin) return pin;
       if (sortBy === 'name')   return (a.name || '').localeCompare(b.name || '');
       if (sortBy === 'newest') return new Date(b.created_time) - new Date(a.created_time);
       if (sortBy === 'oldest') return new Date(a.created_time) - new Date(b.created_time);
       return 0;
     });
+
+  const sharedShown = sharedPasswords
+    .filter(p => listFilter !== 'favorites' || fav.isFav(p.password_id))
+    .sort((a, b) => Number(fav.isFav(b.password_id)) - Number(fav.isFav(a.password_id)));
 
   const totalPages = Math.ceil(filtered.length / PER_PAGE);
   const paginated  = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE);
@@ -179,11 +263,27 @@ const Passwords = () => {
     setShowModal(true);
   };
 
+  // "New password" in the sidebar lands here with { add: true }
+  const location = useLocation();
+  useEffect(() => {
+    if (location.state && location.state.add) {
+      openAdd();
+      window.history.replaceState({}, '');
+    }
+    if (location.state && ['leaked', 'weak', 'favorites'].includes(location.state.filter)) {
+      setActiveTab('my');
+      setListFilter(location.state.filter);
+      setPage(1);
+      window.history.replaceState({}, '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.state]);
+
   const openEditShared = (item) => {
     setEditItem({ ROWID: item.password_id, isShared: true, folder_id: item.folder_id || '' });
     setForm({
       name: item.name || '', category: item.category || categories[0]?.name || 'General',
-      web_account: '', username: item.username || '', password: item.password || '',
+      web_account: '', username: item.username || '', password: '',
       url: item.url || '', notes: item.notes || '', folder_id: item.folder_id || '', expiry_date: '',
     });
     setShowModal(true);
@@ -207,7 +307,7 @@ const Passwords = () => {
       category:    item.category    || categories[0]?.name || 'General',
       web_account: item.web_account || '',
       username:    item.username    || '',
-      password:    item.password    || '',
+      password:    '',
       url:         item.url         || '',
       notes:       item.notes       || '',
       folder_id:   item.folder_id   || '',
@@ -218,7 +318,7 @@ const Passwords = () => {
 
   // ── Save ──
 const handleSave = async () => {
-    if (!form.name || !form.password) return toast.error('Name and password are required.');
+    if (!form.name || (!editItem && !form.password)) return toast.error('Name and password are required.');
     setSaving(true);
     const payload = {
       ...form,
@@ -230,6 +330,7 @@ const handleSave = async () => {
     try {
       if (editItem) {
         await axios.put(`${API}/api/passwords/${editItem.ROWID}`, payload);
+        if (form.password) forgetBreachResult(user?.user_id, String(editItem.ROWID));
         toast.success('Password updated!');
       } else {
         await axios.post(`${API}/api/passwords`, payload);
@@ -271,16 +372,6 @@ const handleSave = async () => {
     }
   };
 
-  // ── Misc helpers ──
-  const toggleVisible = (id) =>
-    setVisibleIds(prev => ({ ...prev, [id]: !prev[id] }));
-
-  const copyToClipboard = (text, id) => {
-    navigator.clipboard.writeText(text);
-    setCopied(id);
-    setTimeout(() => setCopied(''), 1500);
-  };
-
   const getFolderName = (id) => {
     if (!id || id === '') return '—';
     const f = folders.find(f => String(f.ROWID) === String(id));
@@ -320,7 +411,7 @@ const handleSave = async () => {
     if (diff <= 30) return <span className="badge badge-info">{diff}d left</span>;
     return (
       <span className="badge" style={{ background: 'var(--bg-tertiary)', color: 'var(--text-muted)' }}>
-        {new Date(expiry_date).toLocaleDateString()}
+        {formatDate(expiry_date)}
       </span>
     );
   };
@@ -335,6 +426,7 @@ const handleSave = async () => {
       console.log('Shared fetch error:', e.message);
     } finally {
       setSharedLoading(false);
+      setSharedFetched(true);
     }
   }, []);
 
@@ -351,11 +443,15 @@ const handleSave = async () => {
       <div className="page-header flex-between">
         <div>
           <h1 className="page-title">Passwords</h1>
-          <p className="page-subtitle">{myPasswords.length} passwords stored securely</p>
+          <p className="page-subtitle"><Num loading={loading}>{myPasswords.length}</Num> passwords stored securely</p>
         </div>
         <div className="flex gap-8">
           <button className="btn btn-secondary" onClick={() => fetchData(true)} title="Refresh">
             <RiRefreshLine size={16} />
+          </button>
+          <button className="btn btn-secondary" onClick={checkBreaches} disabled={checkingBreach}
+            title="Check your passwords against known data breaches">
+            <RiShieldCheckLine size={16} /> {checkingBreach ? 'Checking…' : 'Check for leaks'}
           </button>
           <button className="btn btn-secondary" onClick={exportCSV}>
             <RiDownloadLine size={16} /> Export CSV
@@ -373,14 +469,14 @@ const handleSave = async () => {
           onClick={() => setActiveTab('my')}
         >
           <RiKeyLine size={15} /> My Passwords
-          <span className="pw-tab-count">{myPasswords.length}</span>
+          <span className="pw-tab-count"><Num loading={loading}>{myPasswords.length}</Num></span>
         </button>
         <button
           className={`pw-tab ${activeTab === 'shared' ? 'active' : ''}`}
           onClick={() => handleTabChange('shared')}
         >
           <RiShareLine size={15} /> Shared With Me
-          <span className="pw-tab-count">{sharedPasswords.length}</span>
+          {(sharedFetched || sharedLoading) && <span className="pw-tab-count"><Num loading={sharedLoading}>{sharedPasswords.length}</Num></span>}
         </button>
       </div>
 
@@ -399,24 +495,100 @@ const handleSave = async () => {
               />
             </div>
             <div className="flex gap-8">
+              <select className="filter-select" value={listFilter} aria-label="Show"
+                onChange={e => { setListFilter(e.target.value); setPage(1); }}>
+                <option value="all">All passwords</option>
+                <option value="favorites">Favourites ({passwords.filter(p => fav.isFav(p.ROWID)).length})</option>
+                <option value="leaked">Leaked ({passwords.filter(p => leakedCount(p.ROWID)).length})</option>
+                <option value="weak">Weak ({passwords.filter(p => p.strength === 'weak').length})</option>
+              </select>
               <select className="filter-select" value={sortBy} onChange={e => setSortBy(e.target.value)}>
                 <option value="newest">Newest first</option>
                 <option value="oldest">Oldest first</option>
                 <option value="name">A - Z</option>
               </select>
+              <ViewToggle value={pwView} onChange={setPwView} />
             </div>
           </div>
 
           {loading ? (
+            pwView === 'grid' ? <SkelCards count={4} /> : (
             <div className="table-loading">
               {[...Array(5)].map((_, i) => <div key={i} className="skeleton-row" />)}
             </div>
+            )
           ) : paginated.length === 0 ? (
             <div className="empty-state">
               <RiKeyLine size={40} />
-              <p>{search ? 'No passwords match your search' : 'No passwords yet — add your first one'}</p>
+              <p>{search ? 'No passwords match your search'
+                : listFilter === 'favorites' ? 'No favourites yet. Click the star next to a password to add it.'
+                : listFilter === 'leaked' ? (breach ? 'None of your passwords were found in known breaches.' : 'Run "Check for leaks" to look for leaked passwords.')
+                : listFilter === 'weak' ? 'No weak passwords. Nice work.'
+                : 'No passwords yet — add your first one'}</p>
             </div>
           ) : (
+            pwView === 'grid' ? (
+              <div className="vc-grid">
+                {paginated.map((item) => {
+                  const isActive = item.is_active !== false && item.is_active !== 'false';
+                  return (
+                    <div key={item.ROWID} className={`vc-card ${!isActive ? 'inactive' : ''}`}>
+                      <div className="vc-head">
+                        <div className="vc-ico"><RiLockLine size={18} /></div>
+                        <div className="vc-title">
+                          <div className="vc-name">{item.name} <LeakBadge id={item.ROWID} /></div>
+                          <div className="vc-sub">{item.username || '—'}</div>
+                        </div>
+                        <CategoryBadge name={item.category} />
+                        <StarBtn id={item.ROWID} name={item.name} />
+                      </div>
+                      <div className="vc-body">
+                        <div className="vc-row">
+                          <span className="vc-label">Password</span>
+                          <span className="vc-val pw-field">
+                            <SecretField passwordId={item.ROWID} onError={toast.error} />
+                          </span>
+                        </div>
+                        <div className="vc-row">
+                          <span className="vc-label">URL</span>
+                          <span className="vc-val">
+                            {item.url ? (
+                              <a href={item.url.startsWith('http') ? item.url : `https://${item.url}`} target="_blank" rel="noreferrer" className="td-link">
+                                {item.url.replace(/^https?:\/\//, '').slice(0, 24)}
+                              </a>
+                            ) : '—'}
+                          </span>
+                        </div>
+                        <div className="vc-row"><span className="vc-label">Folder</span><span className="vc-val">{getFolderName(item.folder_id)}</span></div>
+                        <div className="vc-row">
+                          <span className="vc-label">Created</span>
+                          <span className="vc-val">{item.created_time ? formatDate(item.created_time) : '—'}</span>
+                        </div>
+                        <div className="vc-row"><span className="vc-label">Expiry</span><span className="vc-val">{renderExpiryBadge(item.expiry_date)}</span></div>
+                      </div>
+                      <div className="vc-foot split">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <label className="form-check form-switch" style={{ margin: 0, display: 'flex', alignItems: 'center' }}>
+                            <input className="form-check-input" type="checkbox" role="switch" checked={isActive}
+                              onChange={() => handleToggleActive(item)} style={{ cursor: 'pointer' }} />
+                          </label>
+                          {!isActive && (
+                            <span className="badge badge-danger" style={{ fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              <RiPauseCircleLine size={11} /> Inactive
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex gap-8">
+                          <button className="icon-btn" onClick={() => openEdit(item)} title="Edit"><RiEditLine size={15} /></button>
+                          <button className="icon-btn danger" onClick={() => setDeleteId(item.ROWID)} title="Delete"><RiDeleteBinLine size={15} /></button>
+                          <button className="icon-btn success" onClick={() => setSharePassword(item)} title="Share"><RiShareLine size={15} /></button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
@@ -440,29 +612,16 @@ const handleSave = async () => {
                     <tr key={item.ROWID} style={!isActive ? { opacity: 0.55 } : {}}>
                       <td className="td-bold">
                         <div className="flex gap-8" style={{ alignItems: 'center' }}>
+                          <StarBtn id={item.ROWID} name={item.name} />
                           <div className="pw-icon"><RiLockLine size={14} /></div>
                           {item.name}
+                          <LeakBadge id={item.ROWID} />
                         </div>
                       </td>
                       <td><CategoryBadge name={item.category} /></td>
                       <td className="td-muted">{item.username || '—'}</td>
                       <td>
-                        <div className="pw-field">
-                          <span className="pw-value">
-                            {visibleIds[item.ROWID] ? item.password : '••••••••'}
-                          </span>
-                          <button className="icon-btn"
-                            onClick={() => toggleVisible(item.ROWID)}
-                            title={visibleIds[item.ROWID] ? 'Hide' : 'Show'}>
-                            {visibleIds[item.ROWID] ? <RiEyeOffLine size={14} /> : <RiEyeLine size={14} />}
-                          </button>
-                          <button className="icon-btn"
-                            onClick={() => copyToClipboard(item.password, item.ROWID)}
-                            title="Copy password">
-                            <RiFileCopyLine size={14} />
-                          </button>
-                          {copied === item.ROWID && <span className="copied-badge">Copied!</span>}
-                        </div>
+                        <SecretField passwordId={item.ROWID} onError={toast.error} />
                       </td>
                       <td className="td-muted">
                         {item.url ? (
@@ -476,7 +635,7 @@ const handleSave = async () => {
                       </td>
                       <td className="td-muted">{getFolderName(item.folder_id)}</td>
                       <td className="td-muted">
-                        {item.created_time ? new Date(item.created_time).toLocaleDateString() : '—'}
+                        {item.created_time ? formatDate(item.created_time) : '—'}
                       </td>
                       <td>{renderExpiryBadge(item.expiry_date)}</td>
                       <td>
@@ -517,6 +676,7 @@ const handleSave = async () => {
                 </tbody>
               </table>
             </div>
+            )
           )}
           {totalPages > 1 && (
             <div className="pagination">
@@ -549,21 +709,105 @@ const handleSave = async () => {
                 className="search-input"
               />
             </div>
-            <button className="btn btn-secondary" onClick={fetchSharedPasswords}>
-              <RiRefreshLine size={16} />
-            </button>
+            <div className="flex gap-8">
+              <select className="filter-select" value={listFilter} aria-label="Show" onChange={e => setListFilter(e.target.value)}>
+                <option value="all">All shared</option>
+                <option value="favorites">Favourites ({sharedPasswords.filter(p => fav.isFav(p.password_id)).length})</option>
+              </select>
+              <ViewToggle value={pwView} onChange={setPwView} />
+              <button className="btn btn-secondary" onClick={fetchSharedPasswords}>
+                <RiRefreshLine size={16} />
+              </button>
+            </div>
           </div>
 
           {sharedLoading ? (
+            pwView === 'grid' ? <SkelCards count={3} /> : (
             <div className="table-loading">
               {[...Array(3)].map((_, i) => <div key={i} className="skeleton-row" />)}
             </div>
-          ) : sharedPasswords.length === 0 ? (
+            )
+          ) : sharedShown.length === 0 ? (
             <div className="empty-state">
               <RiShareLine size={40} />
-              <p>No passwords shared with you yet</p>
+              <p>{listFilter === 'favorites' && sharedPasswords.length ? 'No favourites among shared passwords yet' : 'No passwords shared with you yet'}</p>
             </div>
           ) : (
+            pwView === 'grid' ? (
+              <div className="vc-grid">
+                {sharedShown.map((item) => {
+                  const inactive = item.is_active === false;
+                  return (
+                    <div key={item.share_id} className={`vc-card ${inactive ? 'inactive' : ''}`}>
+                      <div className="vc-head">
+                        <div className="vc-ico"><RiLockLine size={18} /></div>
+                        <div className="vc-title">
+                          <div className="vc-name">{item.name}</div>
+                          <div className="vc-sub"><SharedByCell name={item.shared_by_name} image={item.shared_by_image} /></div>
+                        </div>
+                        <CategoryBadge name={item.category} />
+                        {!inactive && <StarBtn id={item.password_id} name={item.name} />}
+                      </div>
+                      <div className="vc-body">
+                        <div className="vc-row">
+                          <span className="vc-label">Username</span>
+                          <span className="vc-val">{inactive ? <span className="blurred-field">••••••••</span> : (item.username || '—')}</span>
+                        </div>
+                        <div className="vc-row">
+                          <span className="vc-label">Password</span>
+                          {inactive ? (
+                            <span className="vc-val pw-field"><span className="pw-value blurred-field">••••••••</span></span>
+                          ) : (
+                            <span className="vc-val"><SecretField passwordId={item.password_id} size={13} onError={toast.error} /></span>
+                          )}
+                        </div>
+                        <div className="vc-row">
+                          <span className="vc-label">URL</span>
+                          <span className="vc-val">
+                            {inactive || !item.url ? '—' : (
+                              <a href={item.url} target="_blank" rel="noreferrer" className="td-link">
+                                {item.url.replace(/^https?:\/\//, '').slice(0, 24)}
+                              </a>
+                            )}
+                          </span>
+                        </div>
+                        <div className="vc-row">
+                          <span className="vc-label">Expires</span>
+                          <span className="vc-val">
+                            {inactive ? (
+                              <span className="badge badge-danger" style={{ fontSize: 10, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                <RiPauseCircleLine size={11} /> Deactivated by owner
+                              </span>
+                            ) : (
+                              <span className={`badge ${item.expiry ? 'badge-warning' : 'badge-success'}`} style={{ fontSize: 11 }}>
+                                {item.expiry ? formatDateTime(item.expiry) : 'Never'}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="vc-foot">
+                        {inactive ? (
+                          <span className="td-muted" style={{ fontSize: 11 }}>—</span>
+                        ) : (
+                          <>
+                            {(item.permissions || []).includes('edit') && (
+                              <button className="icon-btn" onClick={() => openEditShared(item)} title="Edit"><RiEditLine size={14} /></button>
+                            )}
+                            {(item.permissions || []).includes('delete') && (
+                              <button className="icon-btn danger" onClick={() => setDeleteSharedItem(item)} title="Delete"><RiDeleteBinLine size={14} /></button>
+                            )}
+                            {!(item.permissions || []).includes('edit') && !(item.permissions || []).includes('delete') && (
+                              <span className="td-muted" style={{ fontSize: 11 }}>View only</span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
@@ -579,12 +823,13 @@ const handleSave = async () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {sharedPasswords.map((item) => {
+                  {sharedShown.map((item) => {
                     const inactive = item.is_active === false;
                     return (
                     <tr key={item.share_id} className={inactive ? 'row-deactivated' : ''}>
                       <td>
                         <div className="flex gap-8" style={{ alignItems: 'center' }}>
+                          {inactive ? <span className="fav-star-spacer" /> : <StarBtn id={item.password_id} name={item.name} />}
                           <div className="pw-icon"><RiLockLine size={13} /></div>
                           <span className="td-bold">{item.name}</span>
                         </div>
@@ -601,24 +846,7 @@ const handleSave = async () => {
                           </div>
                         ) : (
                           <div className="pw-field">
-                            <span className="pw-value">
-                              {sharedVisible[item.share_id] ? item.password : '••••••••'}
-                            </span>
-                            <button className="icon-btn"
-                              onClick={() => setSharedVisible(prev => ({
-                                ...prev, [item.share_id]: !prev[item.share_id],
-                              }))}>
-                              {sharedVisible[item.share_id] ? <RiEyeOffLine size={13} /> : <RiEyeLine size={13} />}
-                            </button>
-                            <button className="icon-btn"
-                              onClick={() => {
-                                navigator.clipboard.writeText(item.password);
-                                setSharedCopied(item.share_id);
-                                setTimeout(() => setSharedCopied(''), 1500);
-                              }}>
-                              <RiFileCopyLine size={13} />
-                            </button>
-                            {sharedCopied === item.share_id && <span className="copied-badge">Copied!</span>}
+                            <SecretField passwordId={item.password_id} size={13} onError={toast.error} />
                           </div>
                         )}
                       </td>
@@ -639,7 +867,7 @@ const handleSave = async () => {
                         ) : (
                           <span className={`badge ${item.expiry ? 'badge-warning' : 'badge-success'}`}
                             style={{ fontSize: 11 }}>
-                            {item.expiry ? new Date(item.expiry).toLocaleString() : 'Never'}
+                            {item.expiry ? formatDateTime(item.expiry) : 'Never'}
                           </span>
                         )}
                       </td>
@@ -658,7 +886,7 @@ const handleSave = async () => {
                                 <RiDeleteBinLine size={14} />
                               </button>
                             )}
-                            {!(item.permissions || []).length && (
+                            {!(item.permissions || []).includes('edit') && !(item.permissions || []).includes('delete') && (
                               <span className="td-muted" style={{ fontSize: 11 }}>View only</span>
                             )}
                           </div>
@@ -670,6 +898,7 @@ const handleSave = async () => {
                 </tbody>
               </table>
             </div>
+            )
           )}
         </div>
       )}
@@ -682,7 +911,7 @@ const handleSave = async () => {
               <h2 className="modal-title">
                 {editItem ? (editItem.isShared ? 'Edit Shared Password' : 'Edit Password') : 'Add Password'}
               </h2>
-              <button className="modal-close" onClick={() => setShowModal(false)}>✕</button>
+              <CloseButton onClick={() => setShowModal(false)} />
             </div>
             <div className="modal-body">
               <div className="form-grid">
@@ -744,24 +973,20 @@ const handleSave = async () => {
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Password *</label>
+                  <label className="form-label">Password {editItem ? '' : '*'}</label>
                   <div className="pw-gen-row">
-                    <input className="form-input" type="text"
-                      placeholder="Enter or generate password"
+                    <input className="form-input" type="text" autoComplete="new-password" spellCheck={false}
+                      placeholder={editItem ? 'Leave blank to keep the current password' : 'Enter or generate password'}
                       value={form.password}
                       onChange={e => setForm(f => ({ ...f, password: e.target.value }))} />
                     <button className="btn btn-secondary pw-gen-btn" type="button"
-                      onClick={() => {
-                        const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*';
-                        const pwd = Array.from({ length: 16 },
-                          () => chars[Math.floor(Math.random() * chars.length)]).join('');
-                        setForm(f => ({ ...f, password: pwd }));
-                      }}
+                      onClick={() => setForm(f => ({ ...f, password: generatePassword(16) }))}
                       title="Generate strong password">
                       Generate
                     </button>
                   </div>
                   <PasswordStrength password={form.password} />
+                  <BreachHint password={form.password} />
                 </div>
 
                 <div className="form-group form-full">
@@ -810,7 +1035,7 @@ const handleSave = async () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Delete Password</h2>
-              <button className="modal-close" onClick={() => setDeleteId(null)}>✕</button>
+              <CloseButton onClick={() => setDeleteId(null)} />
             </div>
             <div className="modal-body">
               <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
@@ -830,7 +1055,7 @@ const handleSave = async () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Delete Shared Password</h2>
-              <button className="modal-close" onClick={() => setDeleteSharedItem(null)}>✕</button>
+              <CloseButton onClick={() => setDeleteSharedItem(null)} />
             </div>
             <div className="modal-body">
               <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>

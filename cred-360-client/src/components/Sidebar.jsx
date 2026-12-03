@@ -1,5 +1,5 @@
-import React from 'react';
-import { NavLink } from 'react-router-dom';
+import React, { useEffect, useRef } from 'react';
+import { NavLink, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useShareNotif } from '../context/ShareNotifContext';
 
@@ -15,10 +15,13 @@ import {
   RiPriceTag3Line,
   RiGlobalLine,
   RiLogoutBoxLine,
+  RiAddLine,
+  RiChat3Line,
+  RiBookOpenLine,
 } from 'react-icons/ri';
 
 import KeyShareLogo from './KeyShareLogo';
-import Tooltip from './Tooltip';
+import useChatUnread from '../utils/useChatUnread';
 
 const Sidebar = ({
   collapsed,
@@ -28,6 +31,7 @@ const Sidebar = ({
 }) => {
   const { user, logout } = useAuth();
   const { passwords, folders } = useShareNotif();
+  const chatUnread = useChatUnread(user?.user_id);
 
   const menuItems = [
     { path: '/', icon: <RiDashboardLine size={18} />, label: 'Dashboard' },
@@ -39,6 +43,7 @@ const Sidebar = ({
     { path: '/activity', icon: <RiHistoryLine size={18} />, label: 'Activity Logs' },
     { path: '/users', icon: <RiUserLine size={18} />, label: 'Users' },
     { path: '/teams', icon: <RiTeamLine size={18} />, label: 'Teams' },
+    { path: '/chat', icon: <RiChat3Line size={18} />, label: 'Quick Chat', count: chatUnread },
   ];
 
   const getRole = () => user?.role_details?.role_name || 'Employee';
@@ -82,7 +87,7 @@ const Sidebar = ({
         >
           {item.icon}
 
-          {item.dot && (
+          {(item.dot || item.count > 0) && (
             <span
               style={{
                 position: 'absolute',
@@ -101,23 +106,38 @@ const Sidebar = ({
         <span className="sidebar-item-label">
           {item.label}
         </span>
+        {item.count > 0 && (
+          <span className="sidebar-count" aria-label={`${item.count} unread`}>{item.count > 99 ? '99+' : item.count}</span>
+        )}
       </NavLink>
     );
 
-    return collapsed ? (
-      <Tooltip
-        key={item.path}
-        label={item.label}
-        position="right"
-      >
-        {link}
-      </Tooltip>
-    ) : (
-      <React.Fragment key={item.path}>
-        {link}
-      </React.Fragment>
-    );
+    return <React.Fragment key={item.path}>{link}</React.Fragment>;
   };
+
+  // Scrolling with the mouse over the sidebar must never scroll the page behind it. The wheel still
+  // scrolls the sidebar's own menu when that is taller than the screen.
+  const asideRef = useRef(null);
+  useEffect(() => {
+    const el = asideRef.current;
+    if (!el) return undefined;
+    const onWheel = (e) => {
+      if (e.ctrlKey) return; // pinch / ctrl+wheel zoom
+      for (let n = e.target; n && n !== el.parentNode; n = n.parentElement) {
+        const oy = getComputedStyle(n).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight) {
+          const canDown = n.scrollTop + n.clientHeight < n.scrollHeight - 1;
+          const canUp = n.scrollTop > 0;
+          if ((e.deltaY > 0 && canDown) || (e.deltaY < 0 && canUp)) return; // let the menu scroll itself
+          break;
+        }
+        if (n === el) break;
+      }
+      e.preventDefault();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
 
   return (
     <>
@@ -126,7 +146,7 @@ const Sidebar = ({
         onClick={onOverlayClick}
       />
 
-      <aside className={sidebarClass}>
+      <aside className={sidebarClass} ref={asideRef}>
         <div className="sidebar-logo">
           <div className="sidebar-logo-icon">
             <KeyShareLogo size={32} className="sidebar-logo-img" />
@@ -137,25 +157,22 @@ const Sidebar = ({
           </span>
         </div>
 
-        <nav className="sidebar-nav">
-          <div className="sidebar-section-label">
-            Main Menu
-          </div>
+        <Link to="/passwords" state={{ add: true }} className="sidebar-compose" onClick={handleMenuClick} aria-label="New password">
+          <RiAddLine size={22} />
+          <span className="sidebar-compose-label">New password</span>
+        </Link>
 
+        <nav className="sidebar-nav">
           {menuItems.map(renderItem)}
 
-          <div
-            className="sidebar-section-label"
-            style={{ marginTop: 8 }}
-          >
-            Account
-          </div>
+          <div className="sidebar-divider" role="separator" />
 
           {renderItem({
             path: '/settings',
             icon: <RiSettings3Line size={18} />,
             label: 'Settings',
           })}
+          {renderItem({ path: '/guide', icon: <RiBookOpenLine size={18} />, label: 'User Guide' })}
         </nav>
 
         <div className="sidebar-footer">

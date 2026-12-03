@@ -11,6 +11,8 @@ import {
   RiShareLine, RiTimeLine, RiBarChartBoxLine,
   RiEditLine, RiCheckLine, RiCloseLine, RiUserForbidLine, RiUserFollowLine, RiLockLine,
 } from 'react-icons/ri';
+import CloseButton from '../components/CloseButton';
+import { Num, Skel } from '../components/Skeleton';
 
 const API_CORE   = '/server/cred_360_function';
 const API_PEOPLE = '/server/cred_360_people_function';
@@ -20,11 +22,11 @@ const API_EXTRAS = '/server/cred_360_extras_function';
 const ROLES = ['Admin', 'Team Lead', 'Employee', 'Intern'];
 
 const ROLE_COLORS = {
-  admin:       { bg: '#eff6ff', color: '#1d4ed8' },
-  'team lead': { bg: '#f0fdf4', color: '#15803d' },
-  employee:    { bg: '#fefce8', color: '#a16207' },
-  intern:      { bg: '#fdf4ff', color: '#7e22ce' },
-  user:        { bg: '#f8fafc', color: '#475569' },
+  admin:       { bg: 'var(--tone-blue-bg)', color: 'var(--tone-blue)' },
+  'team lead': { bg: 'var(--tone-green-bg)', color: 'var(--tone-green)' },
+  employee:    { bg: 'var(--tone-amber-bg)', color: 'var(--tone-amber)' },
+  intern:      { bg: 'var(--tone-violet-bg)', color: 'var(--tone-violet)' },
+  user:        { bg: 'var(--tone-slate-bg)', color: 'var(--tone-slate)' },
 };
 
 const getRoleStyle = (role) => {
@@ -79,10 +81,11 @@ const Users = () => {
   const isAdmin = ['admin', 'app administrator'].includes((currentUser?.role_details?.role_name || '').toLowerCase());
   const roleNames = rolesInfo?.roles?.map(r => r.name) || ROLES;
 
-  const fetchUsers = useCallback(async () => {
+  // `live`: the Refresh button reads the live directory; otherwise the cache is fine (every write clears it).
+  const fetchUsers = useCallback(async (live = false) => {
     setLoading(true);
     try {
-      const res = await axios.get(`${API_PEOPLE}/api/users`, { fresh: true });
+      const res = await axios.get(`${API_PEOPLE}/api/users${live === true ? '?fresh=1' : ''}`, { fresh: live === true });
       if (res.data.success) setUsers(res.data.data || []);
     } catch {
       toast.error('Failed to load users');
@@ -94,7 +97,7 @@ const Users = () => {
 
   const fetchRoles = useCallback(async () => {
     try {
-      const res = await axios.get(`${API_PEOPLE}/api/roles`, { fresh: true });
+      const res = await axios.get(`${API_PEOPLE}/api/roles`); // roles change rarely; 5-minute cache
       if (res.data.success) setRolesInfo(res.data);
     } catch { /* the page still works with the fallbacks */ }
   }, []);
@@ -141,7 +144,7 @@ const Users = () => {
       });
       setShowInvite(false);
       toast.success(`Invitation sent to ${invite.first_name.trim()}`);
-      fetchUsers(); fetchRoles();
+      fetchUsers();
     } catch (e) {
       toast.error(e.response?.data?.error || 'Invite failed. Try again.');
     } finally {
@@ -176,7 +179,7 @@ const Users = () => {
       await axios.put(`${API_PEOPLE}/api/users/${editUser.ROWID}`, body);
       setEditUser(null);
       toast.success('User updated');
-      fetchUsers(); fetchRoles();
+      fetchUsers();
     } catch (err) {
       toast.error(err.response?.data?.error || 'Update failed. Try again.');
     } finally {
@@ -221,7 +224,7 @@ const Users = () => {
       await axios.delete(`${API_PEOPLE}/api/users/${deleteTarget.ROWID}`);
       setDeleteTarget(null);
       toast.success('User deleted successfully');
-      fetchUsers(); fetchRoles();
+      fetchUsers();
     } catch (e) {
       toast.error(e.response?.data?.error || 'Delete failed');
     } finally {
@@ -338,10 +341,10 @@ const Users = () => {
       <div className="page-header flex-between">
         <div>
           <h1 className="page-title">Users</h1>
-          <p className="page-subtitle">{users.length} members in your organization</p>
+          <p className="page-subtitle"><Num loading={loading}>{users.length}</Num> members in your organization</p>
         </div>
         <div className="flex gap-8">
-          <button className="btn btn-secondary" onClick={() => { fetchUsers(); fetchRoles(); }} title="Refresh">
+          <button className="btn btn-secondary" onClick={() => fetchUsers(true)} title="Refresh">
             <RiRefreshLine size={16} />
           </button>
           {can('users.invite') && (
@@ -355,7 +358,7 @@ const Users = () => {
       {/* ── Tabs ── */}
       <div className="pw-tabs" style={{ marginBottom: 16 }}>
         <button className={`pw-tab ${tab === 'people' ? 'active' : ''}`} onClick={() => setTab('people')}>
-          <RiUserLine size={15} /> People <span className="pw-tab-count">{users.length}</span>
+          <RiUserLine size={15} /> People <span className="pw-tab-count"><Num loading={loading}>{users.length}</Num></span>
         </button>
         <button className={`pw-tab ${tab === 'roles' ? 'active' : ''}`} onClick={() => setTab('roles')}>
           <RiShieldUserLine size={15} /> Roles &amp; permissions
@@ -375,7 +378,7 @@ const Users = () => {
                     <RiUserStarLine size={20} />
                   </div>
                   <div>
-                    <div className="user-stat-value">{count}</div>
+                    <div className="user-stat-value"><Num loading={loading}>{count}</Num></div>
                     <div className="user-stat-label">{role}s</div>
                   </div>
                 </div>
@@ -388,6 +391,8 @@ const Users = () => {
             columns={columns}
             rows={users}
             rowKey="ROWID"
+            gridView
+            viewKey="users"
             loading={loading}
             dateField="joined"
             searchKeys={['name', 'email', 'role']}
@@ -469,7 +474,7 @@ const Users = () => {
           <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Invite a colleague</h2>
-              <button className="modal-close" onClick={() => setShowInvite(false)}>✕</button>
+              <CloseButton onClick={() => setShowInvite(false)} />
             </div>
             <div className="modal-body">
               <div className="form-row-2">
@@ -549,7 +554,7 @@ const Users = () => {
           <div className="modal" style={{ maxWidth: 520 }} onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Edit user</h2>
-              <button className="modal-close" onClick={() => setEditUser(null)}>✕</button>
+              <CloseButton onClick={() => setEditUser(null)} />
             </div>
             <div className="modal-body">
               <div className="user-cell" style={{ marginBottom: 16 }}>
@@ -631,20 +636,31 @@ const Users = () => {
                   {analyticsUser.name || analyticsUser.email}
                 </p>
               </div>
-              <button className="modal-close" onClick={() => setAnalyticsUser(null)}>✕</button>
+              <CloseButton onClick={() => setAnalyticsUser(null)} />
             </div>
 
             <div className="modal-body" style={{ maxHeight: '70vh', overflowY: 'auto' }}>
               {analyticsLoading || !analytics ? (
-                <div style={{ padding: '40px 0', textAlign: 'center', color: 'var(--text-muted)' }}>
-                  Loading analytics…
+                <div className="skel-analytics" aria-busy="true" aria-label="Loading analytics">
+                  <div className="users-stats" style={{ marginBottom: 20 }}>
+                    {[0, 1, 2, 3, 4].map(i => (
+                      <div className="user-stat-card" key={i}>
+                        <Skel w={40} h={40} r={12} />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1 }}>
+                          <Skel w="40%" h={18} />
+                          <Skel w="70%" h={10} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <Skel w="100%" h={180} r={14} />
                 </div>
               ) : (
                 <>
                   {/* Stat cards */}
                   <div className="users-stats" style={{ marginBottom: 20 }}>
                     <div className="user-stat-card">
-                      <div className="user-stat-icon" style={{ background: '#eff6ff', color: '#1d4ed8' }}>
+                      <div className="user-stat-icon" style={{ background: 'var(--tone-blue-bg)', color: 'var(--tone-blue)' }}>
                         <RiKeyLine size={20} />
                       </div>
                       <div>
@@ -653,7 +669,7 @@ const Users = () => {
                       </div>
                     </div>
                     <div className="user-stat-card">
-                      <div className="user-stat-icon" style={{ background: '#f0fdf4', color: '#15803d' }}>
+                      <div className="user-stat-icon" style={{ background: 'var(--tone-green-bg)', color: 'var(--tone-green)' }}>
                         <RiFolderLine size={20} />
                       </div>
                       <div>
@@ -662,7 +678,7 @@ const Users = () => {
                       </div>
                     </div>
                     <div className="user-stat-card">
-                      <div className="user-stat-icon" style={{ background: '#fefce8', color: '#a16207' }}>
+                      <div className="user-stat-icon" style={{ background: 'var(--tone-amber-bg)', color: 'var(--tone-amber)' }}>
                         <RiTeamLine size={20} />
                       </div>
                       <div>
@@ -671,7 +687,7 @@ const Users = () => {
                       </div>
                     </div>
                     <div className="user-stat-card">
-                      <div className="user-stat-icon" style={{ background: '#fdf4ff', color: '#7e22ce' }}>
+                      <div className="user-stat-icon" style={{ background: 'var(--tone-violet-bg)', color: 'var(--tone-violet)' }}>
                         <RiGlobalLine size={20} />
                       </div>
                       <div>
@@ -680,7 +696,7 @@ const Users = () => {
                       </div>
                     </div>
                     <div className="user-stat-card">
-                      <div className="user-stat-icon" style={{ background: '#f5f3ff', color: '#7c3aed' }}>
+                      <div className="user-stat-icon" style={{ background: 'var(--tone-violet-bg)', color: 'var(--tone-violet)' }}>
                         <RiShareLine size={20} />
                       </div>
                       <div>
@@ -830,7 +846,7 @@ const Users = () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Delete User</h2>
-              <button className="modal-close" onClick={() => setDeleteTarget(null)}>✕</button>
+              <CloseButton onClick={() => setDeleteTarget(null)} />
             </div>
             <div className="modal-body">
               <div className="user-cell" style={{ marginBottom: 16 }}>

@@ -12,15 +12,29 @@ const initApp = (req) => {
 };
 
 
+const { applySecurity, safeKeyEqual, isEmail, clip } = (() => {
+  const sec = require('shared-utils/security');
+  const crypto = require('crypto');
+  return {
+    applySecurity: sec.applySecurity,
+    isEmail: sec.isEmail,
+    clip: sec.clip,
+    safeKeyEqual: (a, b) => {
+      const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || ''));
+      return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
+    },
+  };
+})();
 const app = express();
-app.use(express.json());
+applySecurity(app);
+app.use(express.json({ limit: '256kb' }));
 
 const { encrypt, decrypt } = require('shared-utils/encryption');
 
 const { ROLE_MAP, FROM_EMAIL, APP_URL } = require('shared-utils/constants');
 const emailTpl = require('shared-utils/emailTemplates');
 const { sendTemplated } = emailTpl;
-const { getCurrentUser, now, logActivity, checkStrength, mapBy, escapeLike, extractDomain, getAllUsersCached } = require('shared-utils/helpers');
+const { getCurrentUser, now, logActivity, checkStrength, mapBy, escapeLike, extractDomain, getAllUsersCached, selectAll } = require('shared-utils/helpers');
 const { permList } = require('shared-utils/permissions');
 
 // ── EXTERNAL USERS ────────────────────────────────────────────────────────────
@@ -34,10 +48,11 @@ app.get('/api/external-users', async (req, res) => {
 	const isAdmin  = userRole === 'Admin';
 	const zcql     = catalystApp.zcql();
 
+	// Paged: past 300 rows the list, the share counts and the "shared by me" filter were all wrong.
 	const [euRows, shareRows, allUsers] = await Promise.all([
-	  zcql.executeZCQLQuery(`SELECT * FROM ExternalUsers ORDER BY ROWID DESC`).catch(() => []),
-	  zcql.executeZCQLQuery(
-		`SELECT shared_with, created_by FROM PasswordShares WHERE share_type IN ('external','external_folder')`
+	  selectAll(zcql, `SELECT * FROM ExternalUsers ORDER BY ROWID DESC`).catch(() => []),
+	  selectAll(zcql,
+		`SELECT shared_with, created_by FROM PasswordShares WHERE share_type IN ('external','external_folder') ORDER BY ROWID`
 	  ).catch(() => []),
 	  isAdmin ? getAllUsersCached(catalystApp) : Promise.resolve([]),
 	]);
@@ -157,9 +172,11 @@ app.post('/api/external-users/manual', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
-    const { name, company, notes } = req.body;
-    const email = (req.body.email || '').trim().toLowerCase();
+    const name = clip(req.body?.name, 200), company = clip(req.body?.company, 200), notes = clip(req.body?.notes, 2000);
+    const email = String(req.body?.email || '').trim().toLowerCase();
     if (!email) return res.status(400).json({ success: false, error: 'Email is required' });
+    // validated before it is used in a query or stored (the stored value is reused in later queries)
+    if (!isEmail(email)) return res.status(400).json({ success: false, error: 'Enter a valid email address' });
 
     const existing = await catalystApp.zcql().executeZCQLQuery(
       `SELECT ROWID FROM ExternalUsers WHERE email = '${email}'`
@@ -228,6 +245,16 @@ app.put('/api/external-users/:id/favorite', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
+    const favRows = await catalystApp.zcql().executeZCQLQuery(
+      `SELECT ROWID, created_by FROM ExternalUsers WHERE ROWID = ${req.params.id}`
+    ).catch(() => []);
+    const fav = favRows[0] ? (favRows[0].ExternalUsers || favRows[0]) : null;
+    if (!fav) return res.status(404).json({ success: false, error: 'External user not found' });
+    const favRole = ROLE_MAP[user.role_details?.role_name] || 'Employee';
+    if (favRole !== 'Admin' && String(fav.created_by) !== String(user.user_id)) {
+      return res.status(403).json({ success: false, error: 'You can only change external users you added' });
+    }
+
     const row = await catalystApp.datastore().table('ExternalUsers').updateRow({
       ROWID: req.params.id, is_favorite: !!req.body.is_favorite,
     });
@@ -254,7 +281,7 @@ app.get('/api/external-users/:id/analytics', async (req, res) => {
     if (!extUser) return res.status(404).json({ success: false, error: 'External user not found' });
 
     const shareRows = await zcql.executeZCQLQuery(
-      `SELECT * FROM PasswordShares WHERE shared_with = '${extUser.email}' AND share_type IN ('external','external_folder') ORDER BY ROWID DESC`
+      `SELECT * FROM PasswordShares WHERE shared_with = '${escapeLike(extUser.email)}' AND share_type IN ('external','external_folder') ORDER BY ROWID DESC`
     ).catch(() => []);
     let shares = shareRows.map(r => r.PasswordShares || r);
 
@@ -311,7 +338,7 @@ app.get('/api/search', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
-    const q = (req.query.q || '').trim();
+    const q = String(req.query.q || '').trim().slice(0, 80);
     if (q.length < 2) {
       return res.json({ success: true, data: { passwords: [], folders: [], teams: [], users: [], externalUsers: [] } });
     }
@@ -320,20 +347,27 @@ app.get('/api/search', async (req, res) => {
     const userRole = ROLE_MAP[user.role_details?.role_name] || 'Employee';
     const isAdmin  = userRole === 'Admin';
 
-    const [pwRows, folderRows, teamRows, allUsers, extRows] = await Promise.all([
-      zcql.executeZCQLQuery(
-        `SELECT ROWID, name, username, category, folder_id FROM Passwords WHERE owner_id = '${user.user_id}'`
-      ).catch(e => { console.log('Search passwords error:', e.message); return []; }),
-      zcql.executeZCQLQuery(
-        `SELECT ROWID, name FROM Folders WHERE owner_id = '${user.user_id}'`
-      ).catch(e => { console.log('Search folders error:', e.message); return []; }),
-      zcql.executeZCQLQuery(
-        `SELECT ROWID, name, description FROM Teams`
-      ).catch(e => { console.log('Search teams error:', e.message); return []; }),
+    // Everything runs in one parallel round. Lists are paged (ZCQL stops at 300 rows per query), and
+    // non-admins only search teams they belong to and external contacts they shared with, the same
+    // scope the Teams and External Users pages give them.
+    const myTeams = async () => {
+      if (isAdmin) return selectAll(zcql, 'SELECT ROWID, name, description FROM Teams ORDER BY ROWID');
+      const mem = await zcql.executeZCQLQuery(`SELECT team_id FROM TeamMembers WHERE user_id = '${user.user_id}'`).catch(() => []);
+      const ids = [...new Set(mem.map(r => String((r.TeamMembers || r).team_id)))].filter(id => /^\d{1,20}$/.test(id)).slice(0, 200);
+      return ids.length ? zcql.executeZCQLQuery(`SELECT ROWID, name, description FROM Teams WHERE ROWID IN (${ids.join(',')})`) : [];
+    };
+    const [pwRows, folderRows, teamRows, allUsers, extRows, myExtShares] = await Promise.all([
+      selectAll(zcql, `SELECT ROWID, name, username, category, folder_id FROM Passwords WHERE owner_id = '${user.user_id}' ORDER BY ROWID`)
+        .catch(e => { console.log('Search passwords error:', e.message); return []; }),
+      selectAll(zcql, `SELECT ROWID, name FROM Folders WHERE owner_id = '${user.user_id}' ORDER BY ROWID`)
+        .catch(e => { console.log('Search folders error:', e.message); return []; }),
+      myTeams().catch(e => { console.log('Search teams error:', e.message); return []; }),
       getAllUsersCached(catalystApp).catch(() => []),
-      zcql.executeZCQLQuery(
-        `SELECT ROWID, name, email, company FROM ExternalUsers`
-      ).catch(e => { console.log('Search external users error:', e.message); return []; }),
+      selectAll(zcql, 'SELECT ROWID, name, email, company FROM ExternalUsers ORDER BY ROWID')
+        .catch(e => { console.log('Search external users error:', e.message); return []; }),
+      isAdmin ? null : selectAll(zcql,
+        `SELECT shared_with FROM PasswordShares WHERE share_type IN ('external','external_folder') AND created_by = '${user.user_id}' ORDER BY ROWID`
+      ).catch(() => []),
     ]);
 
     const qLower = q.toLowerCase();
@@ -368,10 +402,7 @@ app.get('/api/search', async (req, res) => {
     );
 
     if (!isAdmin) {
-      const shareRows = await zcql.executeZCQLQuery(
-        `SELECT shared_with FROM PasswordShares WHERE share_type IN ('external','external_folder') AND created_by = '${user.user_id}'`
-      ).catch(() => []);
-      const mine = new Set(shareRows.map(r => ((r.PasswordShares || r).shared_with || '').trim().toLowerCase()));
+      const mine = new Set((myExtShares || []).map(r => ((r.PasswordShares || r).shared_with || '').trim().toLowerCase()));
       externalUsers = externalUsers.filter(u => mine.has(u.email));
     }
 
@@ -492,48 +523,67 @@ app.get('/api/users/:id/analytics', async (req, res) => {
 
 app.post('/api/cron/check-expiry', async (req, res) => {
   try {
+    // Callers: a scheduler sending the `x-cron-key` header (env CRON_KEY), or a signed-in Admin.
+    const keyOk = !!process.env.CRON_KEY && safeKeyEqual(req.headers['x-cron-key'], process.env.CRON_KEY);
+    if (!keyOk) {
+      const caller = await getCurrentUser(req, initApp(req)).catch(() => null);
+      const callerRole = caller ? (ROLE_MAP[caller.role_details?.role_name] || 'Employee') : null;
+      if (callerRole !== 'Admin') return res.status(403).json({ success: false, error: 'Forbidden' });
+    }
     const catalystApp = catalyst.initialize(req, { type: 'internal' });
     const zcql = catalystApp.zcql();
     const now2 = new Date();
 
+    // Paged (ZCQL stops at 300 rows) and only the columns this job needs: no secrets or notes.
     const [pwRows, allUsers] = await Promise.all([
-      zcql.executeZCQLQuery(`SELECT * FROM Passwords WHERE expiry_date != ''`),
+      selectAll(zcql, `SELECT ROWID, name, owner_id, expiry_date, is_expired FROM Passwords WHERE expiry_date != '' ORDER BY ROWID`),
       getAllUsersCached(catalystApp),
     ]);
 
     const passwords = pwRows.map(r => r.Passwords || r);
     const userMap   = mapBy(allUsers, u => u.user_id);
-    const mail      = catalystApp.email();
     const pwTable   = catalystApp.datastore().table('Passwords');
+    const isTrue    = (v) => v === true || v === 'true';
 
-    let reminded = 0, expired = 0;
-
+    const toExpire = [], toRemind = [];
     for (const pw of passwords) {
       if (!pw.expiry_date) continue;
-      const expiryDate = new Date(pw.expiry_date.replace(' ', 'T') + 'Z');
-      const diffDays   = Math.ceil((expiryDate - now2) / 86_400_000);
-      const owner      = userMap[String(pw.owner_id)];
+      const expiryDate = new Date(String(pw.expiry_date).replace(' ', 'T') + 'Z');
+      if (Number.isNaN(expiryDate.getTime())) continue;
+      const diffDays = Math.ceil((expiryDate - now2) / 86_400_000);
+      const owner    = userMap[String(pw.owner_id)];
       if (!owner) continue;
-
-      if (diffDays <= 0 && pw.is_expired !== 'true') {
-        try {
-          await pwTable.updateRow({ ROWID: pw.ROWID, is_expired: true });
-          expired++;
-          await sendTemplated(catalystApp, owner.email_id, emailTpl.passwordExpired({
-            name: pw.name, link: `${APP_URL}#/passwords`,
-          }));
-        } catch(e) { console.log('Expired email error:', e.message); }
-      }
-
-      if (diffDays === 7 || diffDays === 1) {
-        try {
-          await sendTemplated(catalystApp, owner.email_id, emailTpl.passwordExpiring({
-            name: pw.name, days: diffDays, expiryDate: pw.expiry_date, link: `${APP_URL}#/passwords`,
-          }));
-          reminded++;
-        } catch(e) { console.log('Reminder email error:', e.message); }
-      }
+      // is_expired can come back as a real boolean or the string 'true'; both mean "already handled"
+      if (diffDays <= 0 && !isTrue(pw.is_expired)) toExpire.push({ pw, owner });
+      if (diffDays === 7 || diffDays === 1) toRemind.push({ pw, owner, diffDays });
     }
+
+    // Mark expired in bulk (200 rows per write), then e-mail. Only rows that were saved get an e-mail,
+    // so a failed write is retried (not re-mailed) on the next run.
+    const saved = new Set();
+    for (let i = 0; i < toExpire.length; i += 200) {
+      const batch = toExpire.slice(i, i + 200);
+      try {
+        await pwTable.updateRows(batch.map(({ pw }) => ({ ROWID: pw.ROWID, is_expired: true })));
+        batch.forEach(({ pw }) => saved.add(String(pw.ROWID)));
+      } catch (e) { console.log('Expire update error:', e.message); }
+    }
+
+    // A few e-mails at a time: fast, without flooding the mail service.
+    const sendAll = async (jobs, send) => {
+      let ok = 0;
+      for (let i = 0; i < jobs.length; i += 5) {
+        const results = await Promise.allSettled(jobs.slice(i, i + 5).map(send));
+        results.forEach(r => { if (r.status === 'fulfilled') ok++; else console.log('Expiry email error:', r.reason?.message); });
+      }
+      return ok;
+    };
+    const expired = await sendAll(toExpire.filter(({ pw }) => saved.has(String(pw.ROWID))), ({ pw, owner }) =>
+      sendTemplated(catalystApp, owner.email_id, emailTpl.passwordExpired({ name: pw.name, link: `${APP_URL}#/passwords` })));
+    const reminded = await sendAll(toRemind, ({ pw, owner, diffDays }) =>
+      sendTemplated(catalystApp, owner.email_id, emailTpl.passwordExpiring({
+        name: pw.name, days: diffDays, expiryDate: pw.expiry_date, link: `${APP_URL}#/passwords`,
+      })));
 
     logActivity(catalystApp, {
       action: 'Expiry check completed', user_id: '', user_email: 'system',

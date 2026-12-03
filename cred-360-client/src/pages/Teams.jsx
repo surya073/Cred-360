@@ -6,18 +6,40 @@ import {
   RiTeamLine, RiAddLine, RiEditLine, RiDeleteBinLine,
   RiRefreshLine, RiSearchLine, RiUserAddLine,
   RiCloseLine, RiArrowRightSLine, RiKeyLine,
-  RiLockLine, RiEyeLine, RiEyeOffLine, RiFileCopyLine,
+  RiLockLine,
   RiTimeLine, RiShieldLine, RiSendPlaneLine,
   RiFolderLine, RiArrowLeftLine, RiInformationLine,
   RiFilter3Line, RiArrowDownSLine, RiPauseCircleLine
 } from 'react-icons/ri';
 import TeamChat from '../components/TeamChat';
 import useFitHeight from '../utils/useFitHeight';
+import useTeamPresence from '../utils/useTeamPresence';
+import ViewToggle, { useViewMode } from '../components/ViewToggle';
+import useAutoHide from '../utils/useAutoHide';
+import { formatDate, formatDateTime } from '../utils/dateHelper';
+import '../styles/teams-redesign.css';
 import '../styles/teams.css';
+import SecretField from '../components/SecretField';
+import CloseButton from '../components/CloseButton';
+import { Num } from '../components/Skeleton';
 
 const API_CORE   = '/server/cred_360_function';
 const API_PEOPLE = '/server/cred_360_people_function';
 const emptyForm = { name: '', description: '' };
+
+// Each team gets a stable accent tone (from its id) used for its card cap and emblem.
+const TEAM_TONES = ['blue', 'green', 'violet', 'amber', 'sky', 'red'];
+const toneOf = (team) => {
+  const key = String(team?.ROWID ?? team?.name ?? '');
+  let h = 0;
+  for (let i = 0; i < key.length; i += 1) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+  return TEAM_TONES[h % TEAM_TONES.length];
+};
+const toneStyle = (team) => {
+  const t = toneOf(team);
+  return { '--tc': `var(--tone-${t})`, '--tcbg': `var(--tone-${t}-bg)` };
+};
+const initialOf = (team) => (team?.name || '?').trim().charAt(0).toUpperCase();
 
 const PERM_DEFS = [
   { key: 'edit',         label: 'Edit' },
@@ -117,11 +139,17 @@ const Teams = () => {
   // The page fits the viewport: header stays put, the content below scrolls inside itself.
   const pageRef = useRef(null);
   const pageHeight = useFitHeight(pageRef, [activeTeam ? activeTeam.ROWID : null, loading]);
+  // online / last-seen for the open team (must run before the early `if (activeTeam)` return below)
+  const teamPresence = useTeamPresence({
+    teamId: activeTeam ? activeTeam.ROWID : null,
+    myId: currentUser?.user_id,
+    memberIds: activeTeam ? (members[activeTeam.ROWID] || []).map(m => String(m.user_id)) : [],
+    chatActive: activeTab === 'chat',
+  });
 
   const [sharedPasswords, setSharedPasswords]   = useState([]);
   const [sharedLoading, setSharedLoading]       = useState(false);
   const [visibleIds, setVisibleIds]             = useState({});
-  const [copiedIds, setCopiedIds]               = useState({});
 
   const [showModal, setShowModal]           = useState(false);
   const [editItem, setEditItem]             = useState(null);
@@ -135,7 +163,8 @@ const Teams = () => {
   const [foldersLoading, setFoldersLoading]   = useState(false);
   const [activeFolderShared, setActiveFolderShared] = useState(null);
   const [folderVisible, setFolderVisible]     = useState({});
-  const [folderCopied, setFolderCopied]       = useState('');
+  useAutoHide(visibleIds, setVisibleIds);
+  useAutoHide(folderVisible, setFolderVisible);
   const [editSharedPw, setEditSharedPw]       = useState(null);
   const [sharedPwForm, setSharedPwForm]       = useState({ name:'', category:'General', username:'', password:'', url:'', notes:'' });
   const [savingSharedPw, setSavingSharedPw]   = useState(false);
@@ -145,6 +174,7 @@ const Teams = () => {
   const [teamPage, setTeamPage] = useState(1);
   const [infoTeam, setInfoTeam] = useState(null);
   const [sortBy, setSortBy]     = useState('recent');
+  const [teamView, setTeamView] = useViewMode('teams', 'grid'); // 'grid' cards or 'row' list
   const TEAMS_PER_PAGE = 10;
 
   const [pwSearch, setPwSearch] = useState('');
@@ -190,7 +220,13 @@ const Teams = () => {
   useEffect(() => { fetchData(); }, [fetchData]);
 
   // ── Consolidated single-shot fetch per team (members + passwords + folders together) ──
+  // Members usually came with the team list (?include=members, same shape), so they are only
+  // re-fetched on a forced refresh. A response for a team that is no longer open is discarded.
+  const membersRef = useRef(members);
+  membersRef.current = members;
+  const loadSeq = useRef(0);
   const loadTeamData = useCallback(async (teamId, force = false) => {
+    const seq = ++loadSeq.current;
     if (!force && teamDataCache[teamId]) {
       const cached = teamDataCache[teamId];
       setMembers(prev => ({ ...prev, [teamId]: cached.members }));
@@ -201,8 +237,9 @@ const Teams = () => {
     setSharedLoading(true);
     setFoldersLoading(true);
     try {
+      const known = !force && Array.isArray(membersRef.current[teamId]) ? membersRef.current[teamId] : null;
       const [memRes, pwRes, folderRes] = await Promise.all([
-        axios.get(`${API_PEOPLE}/api/teams/${teamId}/members`),
+        known ? { data: { success: true, data: known } } : axios.get(`${API_PEOPLE}/api/teams/${teamId}/members`),
         axios.get(`${API_PEOPLE}/api/teams/${teamId}/shared-passwords`),
         axios.get(`${API_PEOPLE}/api/teams/${teamId}/shared-folders`),
       ]);
@@ -213,13 +250,16 @@ const Teams = () => {
       };
       setTeamDataCache(prev => ({ ...prev, [teamId]: data }));
       setMembers(prev => ({ ...prev, [teamId]: data.members }));
+      if (seq !== loadSeq.current) return; // the user has opened another team meanwhile
       setSharedPasswords(data.passwords);
       setSharedFolders(data.folders);
     } catch (e) {
-      toast.error('Failed to load team data');
+      if (seq === loadSeq.current) toast.error('Failed to load team data');
     } finally {
-      setSharedLoading(false);
-      setFoldersLoading(false);
+      if (seq === loadSeq.current) {
+        setSharedLoading(false);
+        setFoldersLoading(false);
+      }
     }
   }, [teamDataCache]);
 
@@ -390,13 +430,13 @@ const Teams = () => {
     setEditSharedPw({ ROWID: id, folder_id: pw.folder_id || '', source });
     setSharedPwForm({
       name: pw.name || '', category: pw.category || 'General',
-      username: pw.username || '', password: pw.password || '',
+      username: pw.username || '', password: '',
       url: pw.url || '', notes: pw.notes || '',
     });
   };
 
   const handleSaveSharedPw = async () => {
-    if (!sharedPwForm.name || !sharedPwForm.password) return toast.error('Name and password required.');
+    if (!sharedPwForm.name) return toast.error('Name is required.');
     setSavingSharedPw(true);
     try {
       await axios.put(`${API_CORE}/api/passwords/${editSharedPw.ROWID}`, {
@@ -430,14 +470,6 @@ const Teams = () => {
     }
   };
 
-  const toggleVisible = (id) =>
-    setVisibleIds(prev => ({ ...prev, [id]: !prev[id] }));
-
-  const copyPw = (text, id) => {
-    navigator.clipboard.writeText(text);
-    setCopiedIds(prev => ({ ...prev, [id]: true }));
-    setTimeout(() => setCopiedIds(prev => ({ ...prev, [id]: false })), 1500);
-  };
 
   // ── Team detail view ──
   if (activeTeam) {
@@ -456,62 +488,107 @@ const Teams = () => {
     const canAddMember    = isAdmin || !!myPerms.addMember;
 
     return (
-      <div ref={pageRef} className="team-page" style={pageHeight ? { height: pageHeight } : undefined}>
+      <div ref={pageRef} className={`team-page tm-split ${activeTab === 'chat' ? 'tm-chat-mode' : ''}`} style={activeTab === 'chat' && pageHeight ? { height: pageHeight } : undefined}>
         <Toast toasts={toasts} removeToast={removeToast} />
 
-        <div className="team-head">
-          <div className="team-head-info">
-            <div className="breadcrumb">
-              <span className="breadcrumb-link" onClick={() => setActiveTeam(null)}>
-                Teams
-              </span>
-              <RiArrowRightSLine size={16} className="breadcrumb-sep" />
-              <span className="breadcrumb-current">{activeTeam.name}</span>
+        <div className="tm-in-hero" style={toneStyle(activeTeam)}>
+          <svg className="tm-wave tm-wave-1" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true"><path d="M0 60 C150 10 300 110 450 60 S750 10 900 60 S1050 110 1200 60 V120 H0 Z" /></svg>
+        <svg className="tm-wave tm-wave-2" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true"><path d="M0 70 C150 110 300 20 450 70 S750 110 900 70 S1050 20 1200 70 V120 H0 Z" /></svg>
+          <div className="tm-in-top">
+            <div className="tm-in-id">
+              <div className="tm-emblem tm-emblem-lg">{initialOf(activeTeam)}</div>
+              <div className="tm-in-text">
+                <div className="breadcrumb">
+                  <span className="breadcrumb-link" onClick={() => setActiveTeam(null)}>
+                    Teams
+                  </span>
+                  <RiArrowRightSLine size={16} className="breadcrumb-sep" />
+                  <span className="breadcrumb-current">{activeTeam.name}</span>
+                </div>
+                <h1 className="page-title">{activeTeam.name}</h1>
+                <p className="page-subtitle">{activeTeam.description || 'No description'}</p>
+                <div className="tm-chips">
+                  <span className="tm-chip tm-chip-count"><RiTeamLine size={13} /> {teamMembers.length} member{teamMembers.length !== 1 ? 's' : ''}</span>
+                  <span className="tm-chip tm-chip-count"><RiKeyLine size={13} /> {sharedPasswords.length} shared password{sharedPasswords.length !== 1 ? 's' : ''}</span>
+                  <span className="tm-chip tm-chip-count"><RiFolderLine size={13} /> {sharedFolders.length} shared folder{sharedFolders.length !== 1 ? 's' : ''}</span>
+                  <span className={`tm-chip ${activeTeam.is_active === false ? 'tm-chip-off' : 'tm-chip-on'}`}>
+                    {activeTeam.is_active === false ? 'Inactive' : 'Active'}
+                  </span>
+                </div>
+              </div>
             </div>
-            <h1 className="page-title">{activeTeam.name}</h1>
-            <p className="page-subtitle">
-              {activeTeam.description || 'No description'} · {teamMembers.length} members
-            </p>
+            {canAddMember && activeTab === 'members' && (
+              <button className="btn btn-primary tm-in-add" onClick={openAddMemberModal}>
+                <RiUserAddLine size={16} /> Add Member
+              </button>
+            )}
           </div>
-          <div className="team-head-actions">
-          {canAddMember && activeTab === 'members' && (
-            <button className="btn btn-primary" onClick={openAddMemberModal}>
-              <RiUserAddLine size={16} /> Add Member
+
+          <div className="pw-tabs">
+            <button
+              className={`pw-tab ${activeTab === 'members' ? 'active' : ''}`}
+              onClick={() => setActiveTab('members')}
+            >
+              <RiTeamLine size={15} /> Members
+              <span className="pw-tab-count">{teamMembers.length}</span>
             </button>
-          )}
-        <div className="pw-tabs">
-          <button
-            className={`pw-tab ${activeTab === 'members' ? 'active' : ''}`}
-            onClick={() => setActiveTab('members')}
-          >
-            <RiTeamLine size={15} /> Members
-            <span className="pw-tab-count">{teamMembers.length}</span>
-          </button>
-          <button
-            className={`pw-tab ${activeTab === 'passwords' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('passwords'); setPwPage(1); }}
-          >
-            <RiKeyLine size={15} /> Shared Passwords
-            <span className="pw-tab-count">{sharedPasswords.length}</span>
-          </button>
-          <button
-            className={`pw-tab ${activeTab === 'folders' ? 'active' : ''}`}
-            onClick={() => { setActiveTab('folders'); setFolderPage(1); }}
-          >
-            <RiFolderLine size={15} /> Shared Folders
-            <span className="pw-tab-count">{sharedFolders.length}</span>
-          </button>
-          <button
-            className={`pw-tab ${activeTab === 'chat' ? 'active' : ''}`}
-            onClick={() => setActiveTab('chat')}
-          >
-            <RiSendPlaneLine size={15} /> Group Chat
-          </button>
-        </div>
+            <button
+              className={`pw-tab ${activeTab === 'passwords' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('passwords'); setPwPage(1); }}
+            >
+              <RiKeyLine size={15} /> <span><span className="tm-tab-pre">Shared </span>Passwords</span>
+              <span className="pw-tab-count">{sharedPasswords.length}</span>
+            </button>
+            <button
+              className={`pw-tab ${activeTab === 'folders' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('folders'); setFolderPage(1); }}
+            >
+              <RiFolderLine size={15} /> <span><span className="tm-tab-pre">Shared </span>Folders</span>
+              <span className="pw-tab-count">{sharedFolders.length}</span>
+            </button>
+            <button
+              className={`pw-tab ${activeTab === 'chat' ? 'active' : ''}`}
+              onClick={() => setActiveTab('chat')}
+            >
+              <RiSendPlaneLine size={15} /> Group Chat
+            </button>
+          </div>
+
+          <div className="tm-side-members">
+            {(() => {
+              const rows = teamMembers
+                .map(m => ({ m, st: teamPresence.statusOf(m.user_id) }))
+                .sort((x, y) => (y.st.state === 'online') - (x.st.state === 'online')
+                  || (y.st.lastSeen || 0) - (x.st.lastSeen || 0)
+                  || String(x.m.name || x.m.email || '').localeCompare(String(y.m.name || y.m.email || '')));
+              const onlineCount = rows.filter(r => r.st.state === 'online').length;
+              return (
+                <>
+                  <div className="tm-side-title">
+                    Members
+                    <span className="tm-side-online"><i className="tm-dot online" /> {onlineCount} online</span>
+                  </div>
+                  {rows.map(({ m, st }, i) => (
+                    <div key={i} className="tm-side-member">
+                      <div className="tm-side-ava">
+                        <UserAvatar user={m} size={32} fontSize={12} />
+                        <i className={`tm-dot ${st.state}`} />
+                      </div>
+                      <div className="tm-side-id">
+                        <div className="tm-side-name">
+                          {m.name || m.email || m.user_id}{st.self && <em> (You)</em>}
+                        </div>
+                        <div className={`tm-side-status ${st.state}`}>{st.label}</div>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              );
+            })()}
           </div>
         </div>
 
-        <div className="team-body">
+        <div className={`team-body ${activeTab === 'chat' ? '' : 'flow'}`}>
         {activeTab === 'members' && (
           <div className="card">
             {teamMembers.length === 0 ? (
@@ -525,22 +602,34 @@ const Teams = () => {
                 )}
               </div>
             ) : (
-              <div className="members-list">
+              <div className="tm-members">
                 {teamMembers.map((member, i) => {
                   const isSelf = String(member.user_id) === String(currentUser?.user_id);
                   return (
-                    <div key={i} className="member-item">
-                      <UserAvatar user={member} size={36} fontSize={14} />
-                      <div style={{ flex: 1 }}>
-                        <div className="td-bold">{member.name || member.email || member.user_id}</div>
-                        <div className="td-muted" style={{ fontSize: 12 }}>
-                          {member.email || ''}
+                    <div key={i} className={`tm-member ${isSelf ? 'self' : ''}`}>
+                      <div className="tm-member-top">
+                        <UserAvatar user={member} size={46} fontSize={16} />
+                        <div className="tm-member-id">
+                          <div className="tm-member-name">{member.name || member.email || member.user_id}</div>
+                          <div className="tm-member-mail">{member.email || ''}</div>
                         </div>
+                        {isSelf ? (
+                          <span className="tm-you">You</span>
+                        ) : (
+                          isAdmin && (
+                            <button
+                              className="icon-btn danger"
+                              onClick={() => handleRemoveMember(activeTeam.ROWID, member.ROWID)}
+                              title="Remove member"
+                            >
+                              <RiCloseLine size={15} />
+                            </button>
+                          )
+                        )}
                       </div>
-                      {isSelf ? (
-                        <span className="badge badge-info" style={{ fontSize: 11 }}>You</span>
-                      ) : (
-                        <>
+                      {!isSelf && (
+                        <div className="tm-member-perms">
+                          <span className="tm-member-perms-label">Permissions</span>
                           <div className="perm-chip-row">
                             {PERM_DEFS.map(p => (
                               <button
@@ -556,16 +645,7 @@ const Teams = () => {
                               </button>
                             ))}
                           </div>
-                          {isAdmin && (
-                            <button
-                              className="icon-btn danger"
-                              onClick={() => handleRemoveMember(activeTeam.ROWID, member.ROWID)}
-                              title="Remove member"
-                            >
-                              <RiCloseLine size={15} />
-                            </button>
-                          )}
-                        </>
+                        </div>
                       )}
                     </div>
                   );
@@ -637,18 +717,7 @@ const Teams = () => {
                         </td>
                         <td className="td-muted">{pw.username || '—'}</td>
                         <td>
-                          <div className="pw-field">
-                            <span className="pw-value">
-                              {visibleIds[i] ? pw.password : '••••••••'}
-                            </span>
-                            <button className="icon-btn" onClick={() => toggleVisible(i)}>
-                              {visibleIds[i] ? <RiEyeOffLine size={13} /> : <RiEyeLine size={13} />}
-                            </button>
-                            <button className="icon-btn" onClick={() => copyPw(pw.password, i)}>
-                              <RiFileCopyLine size={13} />
-                            </button>
-                            {copiedIds[i] && <span className="copied-badge">Copied!</span>}
-                          </div>
+                          <SecretField passwordId={pw.password_id} size={13} disabled={pw.is_active === false} onError={toast.error} />
                         </td>
                         <td className="td-muted">
                           {pw.url
@@ -661,7 +730,7 @@ const Teams = () => {
                           <div className="flex gap-8" style={{ alignItems: 'center' }}>
                             <RiTimeLine size={13} style={{ color: 'var(--text-muted)' }} />
                             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                              {new Date(pw.expiry.replace(' ', 'T') + 'Z').toLocaleDateString()}
+                              {pw.expiry ? formatDate(pw.expiry) : 'Never'}
                             </span>
                           </div>
                         </td>
@@ -731,24 +800,7 @@ const Teams = () => {
                           <td><span className="badge badge-info">{pw.category || 'General'}</span></td>
                           <td className="td-muted">{pw.username || '—'}</td>
                           <td>
-                            <div className="pw-field">
-                              <span className="pw-value">
-                                {folderVisible[pw.ROWID] ? pw.password : '••••••••'}
-                              </span>
-                              <button className="icon-btn"
-                                onClick={() => setFolderVisible(prev => ({ ...prev, [pw.ROWID]: !prev[pw.ROWID] }))}>
-                                {folderVisible[pw.ROWID] ? <RiEyeOffLine size={13} /> : <RiEyeLine size={13} />}
-                              </button>
-                              <button className="icon-btn"
-                                onClick={() => {
-                                  navigator.clipboard.writeText(pw.password);
-                                  setFolderCopied(pw.ROWID);
-                                  setTimeout(() => setFolderCopied(''), 1500);
-                                }}>
-                                <RiFileCopyLine size={13} />
-                              </button>
-                              {folderCopied === pw.ROWID && <span className="copied-badge">Copied!</span>}
-                            </div>
+                            <SecretField passwordId={pw.ROWID} size={13} disabled={pw.is_active === false || pw.is_active === 'false'} onError={toast.error} />
                           </td>
                           <td className="td-muted">
                             {pw.url
@@ -815,7 +867,7 @@ const Teams = () => {
                           <div className="folder-card-meta" style={{ marginTop: 4 }}>
                             <RiTimeLine size={13} />
                             {sf.expiry
-                              ? `Expires ${new Date(sf.expiry.replace(' ', 'T') + 'Z').toLocaleDateString()}`
+                              ? `Expires ${formatDate(sf.expiry)}`
                               : 'Never expires'}
                           </div>
                           <div className="folder-shared-by">
@@ -858,7 +910,7 @@ const Teams = () => {
             <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
               <div className="modal-header">
                 <h2 className="modal-title">Add Member to {activeTeam.name}</h2>
-                <button className="modal-close" onClick={() => setShowAddMember(false)}>✕</button>
+                <CloseButton onClick={() => setShowAddMember(false)} />
               </div>
               <div className="modal-body">
                 <div className="form-group" style={{ marginBottom: 14 }}>
@@ -921,7 +973,7 @@ const Teams = () => {
             <div className="modal" onClick={e => e.stopPropagation()}>
               <div className="modal-header">
                 <h2 className="modal-title">Edit Shared Password</h2>
-                <button className="modal-close" onClick={() => setEditSharedPw(null)}>✕</button>
+                <CloseButton onClick={() => setEditSharedPw(null)} />
               </div>
               <div className="modal-body">
                 <div className="form-grid">
@@ -936,8 +988,8 @@ const Teams = () => {
                       onChange={e => setSharedPwForm(f => ({ ...f, username: e.target.value }))} />
                   </div>
                   <div className="form-group">
-                    <label className="form-label">Password *</label>
-                    <input className="form-input" value={sharedPwForm.password}
+                    <label className="form-label">New password</label>
+                    <input className="form-input" type="password" autoComplete="new-password" placeholder="Leave blank to keep the current password" value={sharedPwForm.password}
                       onChange={e => setSharedPwForm(f => ({ ...f, password: e.target.value }))} />
                   </div>
                   <div className="form-group form-full">
@@ -967,7 +1019,7 @@ const Teams = () => {
             <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
               <div className="modal-header">
                 <h2 className="modal-title">Delete Shared Password</h2>
-                <button className="modal-close" onClick={() => setDeleteSharedPw(null)}>✕</button>
+                <CloseButton onClick={() => setDeleteSharedPw(null)} />
               </div>
               <div className="modal-body">
                 <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
@@ -987,16 +1039,27 @@ const Teams = () => {
 
   // ── Teams grid view ──
   return (
-    <div ref={pageRef} className="team-page" style={pageHeight ? { height: pageHeight } : undefined}>
+    <div ref={pageRef} className="team-page">
       <Toast toasts={toasts} removeToast={removeToast} />
 
-      {/* one compact row: title on the left, search / sort / actions on the right */}
-      <div className="team-head">
-        <div className="team-head-info">
-          <h1 className="page-title">Teams</h1>
-          <p className="page-subtitle">{teams.length} teams in your organization</p>
+      <div className="tm-hero">
+        <div className="tm-wave-clip">
+        <svg className="tm-wave tm-wave-1" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true"><path d="M0 60 C150 10 300 110 450 60 S750 10 900 60 S1050 110 1200 60 V120 H0 Z" /></svg>
+        <svg className="tm-wave tm-wave-2" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true"><path d="M0 70 C150 110 300 20 450 70 S750 110 900 70 S1050 20 1200 70 V120 H0 Z" /></svg>
         </div>
-        <div className="team-head-actions">
+        <div className="tm-hero-top">
+          <div className="tm-hero-text">
+            <div className="tm-eyebrow">Workspace</div>
+            <h1 className="page-title">Teams</h1>
+            <p className="page-subtitle"><Num loading={loading}>{teams.length}</Num> teams in your organization</p>
+          </div>
+          <div className="tm-stats">
+            <div className="tm-stat"><b><Num loading={loading}>{teams.length}</Num></b><span>Teams</span></div>
+            <div className="tm-stat"><b><Num loading={loading}>{teams.filter(t => t.is_active !== false).length}</Num></b><span>Active</span></div>
+            <div className="tm-stat"><b><Num loading={loading}>{teams.reduce((n, t) => n + getTeamMembers(t.ROWID).length, 0)}</Num></b><span>Memberships</span></div>
+          </div>
+        </div>
+        <div className="tm-toolbar">
           <div className="search-box team-search">
             <RiSearchLine size={16} className="search-icon" />
             <input
@@ -1008,6 +1071,7 @@ const Teams = () => {
             />
           </div>
           <SortDropdown sortBy={sortBy} setSortBy={setSortBy} onChange={() => setTeamPage(1)} />
+          <ViewToggle value={teamView} onChange={setTeamView} />
           <button className="btn btn-secondary" onClick={fetchData} title="Refresh">
             <RiRefreshLine size={16} />
           </button>
@@ -1019,11 +1083,11 @@ const Teams = () => {
         </div>
       </div>
 
-      <div className="team-body">
+      <div className="team-body flow">
       {loading ? (
-        <div className="folders-grid">
+        <div className="tm-grid">
           {[...Array(4)].map((_, i) => (
-            <div key={i} className="skeleton-card" style={{ height: 160 }} />
+            <div key={i} className="skeleton-card" style={{ height: 150 }} />
           ))}
         </div>
       ) : filtered.length === 0 ? (
@@ -1035,7 +1099,7 @@ const Teams = () => {
         </div>
       ) : (
         <>
-          <div className="folders-grid">
+          <div className={teamView === 'row' ? 'tm-rows' : 'tm-grid'}>
             {paginatedTeams.map(team => {
               const teamMembers = getTeamMembers(team.ROWID);
               const visibleMembers = teamMembers.slice(0, 4);
@@ -1047,17 +1111,77 @@ const Teams = () => {
               const canEditTeam       = isAdmin || !!myCardMembership?.permissions?.edit;
               const canDeleteTeam     = isAdmin || !!myCardMembership?.permissions?.delete;
 
+              if (teamView === 'row') {
+                return (
+                  <div
+                    key={team.ROWID}
+                    className={`tm-row ${isInactive ? 'tm-card-inactive' : ''}`}
+                    style={toneStyle(team)}
+                    onClick={() => openTeam(team)}
+                  >
+                    <div className="tm-emblem tm-emblem-row">{initialOf(team)}</div>
+                    <div className="tm-row-main">
+                      <div className="tm-card-name">{team.name}</div>
+                      <div className="tm-card-desc">{team.description || 'No description'}</div>
+                    </div>
+                    <div className="tm-row-people">
+                      <div className="team-avatar-stack">
+                        {visibleMembers.map((m, i) => (
+                          <div key={i} className="team-avatar-stack-item" style={{ zIndex: 10 - i }} title={m.name || m.email}>
+                            <UserAvatar user={m} size={28} fontSize={11} />
+                          </div>
+                        ))}
+                        {extraCount > 0 && (
+                          <div className="team-avatar-stack-item team-avatar-extra" style={{ zIndex: 1 }}>+{extraCount}</div>
+                        )}
+                      </div>
+                      <span className="team-member-count">{teamMembers.length} member{teamMembers.length !== 1 ? 's' : ''}</span>
+                    </div>
+                    <div className="tm-row-status" onClick={e => e.stopPropagation()}>
+                      {canToggleThisTeam ? (
+                        <label className="form-check form-switch" style={{ margin: 0 }}>
+                          <input
+                            className="form-check-input"
+                            type="checkbox"
+                            role="switch"
+                            checked={!isInactive}
+                            onChange={e => handleToggleTeamActive(team, e)}
+                            style={{ cursor: 'pointer' }}
+                          />
+                        </label>
+                      ) : (
+                        <span className={`badge ${isInactive ? 'badge-danger' : 'badge-success'}`} style={{ fontSize: 10 }}>
+                          {isInactive ? 'Inactive' : 'Active'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="tm-row-actions" onClick={e => e.stopPropagation()}>
+                      <button className="icon-btn" onClick={() => setInfoTeam(team)} title="Team info"><RiInformationLine size={14} /></button>
+                      {canEditTeam && (
+                        <button className="icon-btn" onClick={e => openEdit(team, e)} title="Edit"><RiEditLine size={14} /></button>
+                      )}
+                      {canDeleteTeam && (
+                        <button className="icon-btn danger" onClick={e => { e.stopPropagation(); setDeleteId(team.ROWID); }} title="Delete">
+                          <RiDeleteBinLine size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
               return (
                 <div
                   key={team.ROWID}
-                  className={`folder-card team-card ${isInactive ? 'team-card-inactive' : ''}`}
+                  className={`tm-card ${isInactive ? 'tm-card-inactive' : ''}`}
+                  style={toneStyle(team)}
                   onClick={() => openTeam(team)}
                 >
-                  <div className="folder-card-top">
-                    <div className="team-card-icon">
-                      <RiTeamLine size={24} />
-                    </div>
-                    <div className="team-card-status-row" onClick={e => e.stopPropagation()}>
+                  <div className="tm-card-cap">
+                    <svg className="tm-wave tm-wave-1" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true"><path d="M0 60 C150 10 300 110 450 60 S750 10 900 60 S1050 110 1200 60 V120 H0 Z" /></svg>
+                    <svg className="tm-wave tm-wave-2" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true"><path d="M0 70 C150 110 300 20 450 70 S750 110 900 70 S1050 20 1200 70 V120 H0 Z" /></svg>
+                    <div className="tm-emblem">{initialOf(team)}</div>
+                    <div className="tm-card-status" onClick={e => e.stopPropagation()}>
                       {canToggleThisTeam ? (
                         <label className="form-check form-switch" style={{ margin: 0 }}>
                           <input
@@ -1080,53 +1204,53 @@ const Teams = () => {
                         </span>
                       )}
                     </div>
-                    <div className="folder-card-actions" onClick={e => e.stopPropagation()}>
-                      <button className="icon-btn" onClick={() => setInfoTeam(team)} title="Team info">
-                        <RiInformationLine size={14} />
-                      </button>
-                      {canEditTeam && (
-                        <button className="icon-btn" onClick={e => openEdit(team, e)} title="Edit">
-                          <RiEditLine size={14} />
-                        </button>
-                      )}
-                      {canDeleteTeam && (
-                        <button
-                          className="icon-btn danger"
-                          onClick={e => { e.stopPropagation(); setDeleteId(team.ROWID); }}
-                          title="Delete"
-                        >
-                          <RiDeleteBinLine size={14} />
-                        </button>
-                      )}
-                    </div>
                   </div>
 
-                  <div className="folder-card-name">{team.name}</div>
-                  <div className="team-card-desc">
-                    {team.description || 'No description'}
-                  </div>
+                  <div className="tm-card-body">
+                    <div className="tm-card-name">{team.name}</div>
+                    <div className="tm-card-desc">{team.description || 'No description'}</div>
 
-                  <div className="team-card-footer">
-                    <div className="team-avatar-stack">
-                      {visibleMembers.map((m, i) => (
-                        <div
-                          key={i}
-                          className="team-avatar-stack-item"
-                          style={{ zIndex: 10 - i }}
-                          title={m.name || m.email}
-                        >
-                          <UserAvatar user={m} size={28} fontSize={11} />
-                        </div>
-                      ))}
-                      {extraCount > 0 && (
-                        <div className="team-avatar-stack-item team-avatar-extra" style={{ zIndex: 1 }}>
-                          +{extraCount}
-                        </div>
-                      )}
+                    <div className="tm-card-footer">
+                      <div className="team-avatar-stack">
+                        {visibleMembers.map((m, i) => (
+                          <div
+                            key={i}
+                            className="team-avatar-stack-item"
+                            style={{ zIndex: 10 - i }}
+                            title={m.name || m.email}
+                          >
+                            <UserAvatar user={m} size={28} fontSize={11} />
+                          </div>
+                        ))}
+                        {extraCount > 0 && (
+                          <div className="team-avatar-stack-item team-avatar-extra" style={{ zIndex: 1 }}>
+                            +{extraCount}
+                          </div>
+                        )}
+                      </div>
+                      <span className="team-member-count">
+                        {teamMembers.length} member{teamMembers.length !== 1 ? 's' : ''}
+                      </span>
+                      <div className="tm-card-actions" onClick={e => e.stopPropagation()}>
+                        <button className="icon-btn" onClick={() => setInfoTeam(team)} title="Team info">
+                          <RiInformationLine size={14} />
+                        </button>
+                        {canEditTeam && (
+                          <button className="icon-btn" onClick={e => openEdit(team, e)} title="Edit">
+                            <RiEditLine size={14} />
+                          </button>
+                        )}
+                        {canDeleteTeam && (
+                          <button
+                            className="icon-btn danger"
+                            onClick={e => { e.stopPropagation(); setDeleteId(team.ROWID); }}
+                            title="Delete"
+                          >
+                            <RiDeleteBinLine size={14} />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <span className="team-member-count">
-                      {teamMembers.length} member{teamMembers.length !== 1 ? 's' : ''}
-                    </span>
                   </div>
                 </div>
               );
@@ -1151,7 +1275,7 @@ const Teams = () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">{editItem ? 'Edit Team' : 'Create Team'}</h2>
-              <button className="modal-close" onClick={() => setShowModal(false)}>✕</button>
+              <CloseButton onClick={() => setShowModal(false)} />
             </div>
             <div className="modal-body">
               <div className="form-group" style={{ marginBottom: 14 }}>
@@ -1182,7 +1306,7 @@ const Teams = () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Delete Team</h2>
-              <button className="modal-close" onClick={() => setDeleteId(null)}>✕</button>
+              <CloseButton onClick={() => setDeleteId(null)} />
             </div>
             <div className="modal-body">
               <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
@@ -1202,14 +1326,14 @@ const Teams = () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">{infoTeam.name}</h2>
-              <button className="modal-close" onClick={() => setInfoTeam(null)}>✕</button>
+              <CloseButton onClick={() => setInfoTeam(null)} />
             </div>
             <div className="modal-body">
               <div className="info-popup-section">
                 <div>
                   <div className="info-popup-label">Created on</div>
                   <div className="td-bold info-popup-value">
-                    {infoTeam.created_time ? new Date(infoTeam.created_time).toLocaleString() : '—'}
+                    {infoTeam.created_time ? formatDateTime(infoTeam.created_time) : '—'}
                   </div>
                 </div>
                 <div>

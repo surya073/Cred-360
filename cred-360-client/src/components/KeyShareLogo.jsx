@@ -2,8 +2,8 @@ import React, { useId } from 'react';
 
 const SHIELD = 'M32 4 55 12.5V30c0 14.5-9.6 24.5-23 30C18.600 54.500 9 44.500 9 30V12.500Z';
 
-/** KeyShare brand mark: shield + keyhole. `tile={false}` draws a single-colour version using currentColor. */
-const KeyShareLogo = ({ size = 32, tile = true, className = '', title = 'KeyShare' }) => {
+/** CRED 360 brand mark: shield + keyhole. `tile={false}` draws a single-colour version using currentColor. */
+const KeyShareLogo = ({ size = 32, tile = true, className = '', title = 'CRED 360' }) => {
   const gid = useId().replace(/:/g, '');
   const hole = tile ? '#fff' : 'var(--bg-primary, #fff)';
   return (

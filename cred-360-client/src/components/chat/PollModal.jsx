@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { RiCloseLine, RiAddLine, RiDeleteBinLine } from 'react-icons/ri';
+import { RiAddLine, RiDeleteBinLine } from 'react-icons/ri';
+import CloseButton from '../CloseButton';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 10;
@@ -31,7 +32,7 @@ const PollModal = ({ onClose, onCreate }) => {
       <div className="chat-modal" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Create poll">
         <div className="chat-modal-head">
           <h3>Create poll</h3>
-          <button className="chat-icon-btn" onClick={onClose} title="Close"><RiCloseLine size={20} /></button>
+          <CloseButton onClick={onClose} />
         </div>
 
         <label className="chat-field-label">Question</label>

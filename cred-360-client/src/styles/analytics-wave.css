@@ -1,0 +1,80 @@
+/* Activity analytics — wave style. Colours come from theme tokens, so it works in every light/dark palette. */
+.aw-card { padding: 0 !important; overflow: hidden; background: transparent !important; border: 0 !important; box-shadow: none !important; }
+.aw { display: flex; flex-direction: column; gap: 18px; }
+
+/* hero */
+.aw-hero {
+  position: relative; overflow: hidden; border-radius: 22px; padding: 22px 22px 14px;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--clay, var(--primary)) 14%, var(--bg-secondary)), var(--bg-secondary) 70%);
+  border: 1px solid var(--border);
+}
+.aw-bg { position: absolute; left: 0; bottom: 0; width: 100%; height: 46%; pointer-events: none; }
+.aw-bg path { fill: var(--clay, var(--primary)); }
+.aw-bg-1 { opacity: .08; }
+.aw-bg-2 { opacity: .06; height: 38%; }
+
+.aw-hero-head { position: relative; display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+.aw-eyebrow { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--clay, var(--primary)); }
+.aw-title { margin: 4px 0 2px; font-size: 22px; font-weight: 700; color: var(--text-primary); }
+.aw-meta { font-size: 12.5px; color: var(--text-secondary); }
+
+.aw-range { display: inline-flex; padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--text-primary) 7%, transparent); }
+.aw-range button {
+  border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 12px; font-weight: 600;
+  padding: 6px 14px; border-radius: 999px; cursor: pointer; transition: background .2s ease, color .2s ease;
+}
+.aw-range button:hover { color: var(--text-primary); }
+.aw-range button.active { background: var(--clay, var(--primary)); color: var(--on-clay, #fff); }
+
+.aw-chart { position: relative; height: 250px; margin: 8px -8px 0; }
+.aw-chart .recharts-wrapper, .aw-chart .recharts-surface { overflow: visible; }
+.aw-legend { position: relative; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 6px 4px 2px; font-size: 12px; color: var(--text-secondary); }
+.aw-legend i, .aw-tip i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+.aw-peak { margin-left: auto; }
+.aw-peak b { color: var(--text-primary); }
+.aw-nodata { position: relative; padding: 34px 6px; font-size: 13px; color: var(--text-secondary); }
+
+.aw-tip { background: var(--bg-primary); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; box-shadow: var(--shadow-md); font-size: 12px; min-width: 130px; color: var(--text-secondary); }
+.aw-tip-head { display: flex; justify-content: space-between; gap: 14px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px; }
+.aw-tip-row { display: flex; align-items: center; padding: 2px 0; }
+.aw-tip-row span { margin-left: auto; padding-left: 14px; font-weight: 600; color: var(--text-primary); }
+
+/* stat waves */
+.aw-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.aw-stat { position: relative; overflow: hidden; border-radius: 18px; border: 1px solid var(--border); background: var(--bg-secondary); padding: 14px 14px 0; }
+.aw-stat-top { display: flex; align-items: center; gap: 11px; }
+.aw-stat-icon { width: 36px; height: 36px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.aw-stat-value { font-size: 24px; font-weight: 700; line-height: 1.05; color: var(--text-primary); }
+.aw-stat-label { font-size: 11.5px; color: var(--text-secondary); margin-top: 2px; }
+.aw-spark { height: 52px; margin: 6px -14px 0; }
+.aw-spark .recharts-wrapper { overflow: visible; }
+
+/* ranked lists */
+.aw-lists { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.aw-lists.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.aw-panel { border-radius: 20px; border: 1px solid var(--border); background: var(--bg-secondary); padding: 16px 18px 10px; }
+.aw-panel-title { display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 12px; }
+.aw-bar-row { display: grid; grid-template-columns: minmax(90px, 36%) 1fr 34px; align-items: center; gap: 12px; padding: 7px 0; }
+.aw-bar-label { font-size: 12.5px; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aw-bar-you { margin-left: 6px; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--tone-blue-bg); color: var(--tone-blue); }
+.aw-bar-track { height: 12px; border-radius: 999px; background: color-mix(in srgb, var(--text-primary) 8%, transparent); overflow: hidden; }
+.aw-bar-fill {
+  height: 100%; border-radius: 999px; min-width: 12px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bar-c) 45%, transparent), var(--bar-c), color-mix(in srgb, var(--bar-c) 45%, transparent));
+  transition: width .7s cubic-bezier(.22, 1, .36, 1);
+}
+.aw-bar-count { font-size: 12.5px; font-weight: 700; text-align: right; color: var(--text-primary); }
+
+@media (max-width: 900px) {
+  .aw-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .aw-lists.two { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .aw-hero { padding: 16px 14px 10px; border-radius: 18px; }
+  .aw-title { font-size: 19px; }
+  .aw-chart { height: 210px; }
+  .aw-peak { margin-left: 0; width: 100%; }
+  .aw-bar-row { grid-template-columns: minmax(70px, 40%) 1fr 30px; gap: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+}

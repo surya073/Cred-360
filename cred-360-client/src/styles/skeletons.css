@@ -1,0 +1,55 @@
+/* One loading look for the whole app: a soft shimmer moving across theme-coloured blocks.
+   Loaded last so the older pulse-style placeholders (.skeleton-row, .skeleton-card, .nx-skel) match
+   the DataTable, Quick Chat and Bug Reports skeletons. Placeholders: components/Skeleton.jsx. */
+
+.skel,
+.skeleton-row,
+.skeleton-card,
+.nx-skel,
+.chat-skel-bubble {
+  background: linear-gradient(90deg, var(--bg-tertiary) 25%, var(--bg-secondary) 50%, var(--bg-tertiary) 75%);
+  background-size: 200% 100%;
+  animation: skel-shimmer 1.3s ease-in-out infinite;
+  opacity: 1;
+}
+@keyframes skel-shimmer { to { background-position: -200% 0; } }
+
+.skel { display: inline-block; vertical-align: middle; border-radius: 6px; }
+.skel-num { min-width: 18px; border-radius: 6px; vertical-align: -0.05em; }
+.pw-tab-count .skel-num { height: 9px !important; min-width: 12px; }
+
+/* card placeholders (External Users grid, etc.) */
+.skel-card { gap: 12px; pointer-events: none; }
+.skel-card-head { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; border-bottom: 1px dashed var(--border); }
+.skel-card-title { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+.skel-card-row { display: flex; justify-content: space-between; padding: 6px 0; }
+
+/* table-row placeholders for pages without DataTable */
+.skel-rows { display: flex; flex-direction: column; }
+.skel-rows-item { display: flex; align-items: center; gap: 16px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.skel-rows-item:last-child { border-bottom: 0; }
+
+/* Dashboard: placeholder shaped like the real layout */
+.nx-skel-page { display: flex; flex-direction: column; gap: 18px; }
+.nx-skel-page .nx-skel { display: block; }
+.nx-skel-head { display: flex; justify-content: space-between; align-items: flex-start; }
+.nx-skel-head > div { display: flex; flex-direction: column; gap: 10px; }
+.nx-skel-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.nx-skel-body { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 20px; }
+.nx-skel-left { display: flex; flex-direction: column; gap: 18px; }
+.nx-skel-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+@media (max-width: 1100px) {
+  .nx-skel-body { grid-template-columns: minmax(0, 1fr); }
+  .nx-skel-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) { .nx-skel-pair { grid-template-columns: minmax(0, 1fr); } }
+
+/* Team chat: message bubbles */
+.chat-skel { display: flex; flex-direction: column; gap: 14px; padding: 16px 4px; }
+.chat-skel-msg { display: flex; align-items: flex-end; gap: 10px; }
+.chat-skel-msg.mine { flex-direction: row-reverse; }
+.chat-skel-bubble { display: block; height: 38px; border-radius: 16px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .skel, .skeleton-row, .skeleton-card, .nx-skel, .chat-skel-bubble { animation: none; }
+}

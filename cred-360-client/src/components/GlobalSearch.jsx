@@ -1,9 +1,11 @@
+import api from '../services/api';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  RiSearchLine, RiCloseLine, RiKeyLine, RiFolderLine,
+  RiSearchLine, RiKeyLine, RiFolderLine,
   RiTeamLine, RiUserLine, RiGlobalLine, RiLoader4Line,
 } from 'react-icons/ri';
+import CloseButton from './CloseButton';
 
 const API = '/server/cred_360_extras_function/api';
 
@@ -25,17 +27,20 @@ const GlobalSearch = ({ open, onClose }) => {
   const navigate    = useNavigate();
   const [anchor, setAnchor] = useState(null);
 
+  // Through api.js: repeated queries come from a short cache and identical in-flight ones are shared.
+  // A response for an older query (typed over) is ignored so it can't replace newer results.
+  const seqRef = useRef(0);
   const runSearch = useCallback(async (q) => {
+    const seq = ++seqRef.current;
     if (q.trim().length < 2) { setResults(null); setLoading(false); return; }
     setLoading(true);
     try {
-      const res  = await fetch(`${API}/search?q=${encodeURIComponent(q.trim())}`);
-      const data = await res.json();
-      if (data.success) setResults(data.data);
+      const res = await api.get(`${API}/search?q=${encodeURIComponent(q.trim())}`, { ttl: 15000 });
+      if (seq === seqRef.current && res.data?.success) setResults(res.data.data);
     } catch {
-      setResults(null);
+      if (seq === seqRef.current) setResults(null);
     } finally {
-      setLoading(false);
+      if (seq === seqRef.current) setLoading(false);
     }
   }, []);
 
@@ -150,7 +155,7 @@ const GlobalSearch = ({ open, onClose }) => {
             onKeyDown={handleKeyDown}
           />
           {loading && <RiLoader4Line size={16} className="gs-spinner" />}
-          <button className="gs-modal-close" onClick={close}><RiCloseLine size={16} /></button>
+          <CloseButton onClick={close} label="Close search" />
         </div>
 
         <div className="gs-modal-results">

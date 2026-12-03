@@ -4,14 +4,15 @@ import Toast, { useToast } from '../components/Toast';
 import { Confirm, useConfirm } from '../components/Confirm';
 import { useAuth } from '../context/AuthContext';
 import DataTable from '../components/DataTable';
+import ActivityWave from '../components/ActivityWave';
 import { formatDateTime, formatRelative, dayRangeUtc } from '../utils/dateHelper';
 import {
   RiHistoryLine, RiRefreshLine, RiSearchLine,
   RiKeyLine, RiShareLine, RiDeleteBinLine,
   RiEditLine, RiUserAddLine, RiBellLine,
-  RiTimeLine, RiCloseLine, RiBarChartBoxLine,
-  RiCheckboxMultipleLine,
+  RiTimeLine, RiBarChartBoxLine,
 } from 'react-icons/ri';
+import CloseButton from '../components/CloseButton';
 
 const API = '/server/cred_360_people_function';
 
@@ -33,20 +34,20 @@ const getActionIcon = (action) => {
 };
 
 const getActionColor = (action) => {
-  if (!action) return { bg: '#f0f9ff', color: '#0284c7' };
+  if (!action) return { bg: 'var(--tone-sky-bg)', color: 'var(--tone-sky)' };
   const a = action.toLowerCase();
-  if (a.includes('created'))  return { bg: '#f0fdf4', color: '#16a34a' };
-  if (a.includes('share'))    return { bg: '#fdf4ff', color: '#7c3aed' };
-  if (a.includes('deleted'))  return { bg: '#fef2f2', color: '#dc2626' };
-  if (a.includes('updated'))  return { bg: '#fffbeb', color: '#d97706' };
-  if (a.includes('revoked'))  return { bg: '#fef2f2', color: '#dc2626' };
-  if (a.includes('viewed'))   return { bg: '#f0f9ff', color: '#0284c7' };
-  if (a.includes('invited'))  return { bg: '#f0fdf4', color: '#16a34a' };
-  if (a.includes('role'))     return { bg: '#fffbeb', color: '#d97706' };
-  if (a.includes('folder'))   return { bg: '#fdf4ff', color: '#7c3aed' };
-  if (a.includes('team'))     return { bg: '#f0f9ff', color: '#0284c7' };
-  if (a.includes('expiry'))   return { bg: '#fef2f2', color: '#dc2626' };
-  return { bg: '#f0f9ff', color: '#0284c7' };
+  if (a.includes('created'))  return { bg: 'var(--tone-green-bg)', color: 'var(--tone-green)' };
+  if (a.includes('share'))    return { bg: 'var(--tone-violet-bg)', color: 'var(--tone-violet)' };
+  if (a.includes('deleted'))  return { bg: 'var(--tone-red-bg)', color: 'var(--tone-red)' };
+  if (a.includes('updated'))  return { bg: 'var(--tone-amber-bg)', color: 'var(--tone-amber)' };
+  if (a.includes('revoked'))  return { bg: 'var(--tone-red-bg)', color: 'var(--tone-red)' };
+  if (a.includes('viewed'))   return { bg: 'var(--tone-sky-bg)', color: 'var(--tone-sky)' };
+  if (a.includes('invited'))  return { bg: 'var(--tone-green-bg)', color: 'var(--tone-green)' };
+  if (a.includes('role'))     return { bg: 'var(--tone-amber-bg)', color: 'var(--tone-amber)' };
+  if (a.includes('folder'))   return { bg: 'var(--tone-violet-bg)', color: 'var(--tone-violet)' };
+  if (a.includes('team'))     return { bg: 'var(--tone-sky-bg)', color: 'var(--tone-sky)' };
+  if (a.includes('expiry'))   return { bg: 'var(--tone-red-bg)', color: 'var(--tone-red)' };
+  return { bg: 'var(--tone-sky-bg)', color: 'var(--tone-sky)' };
 };
 
 const formatDetails = (action, details, userEmail) => {
@@ -98,22 +99,6 @@ const DetailRow = ({ label, value }) => (
   </div>
 );
 
-// ── Simple horizontal bar row for analytics ──────────────────────────────────
-const BarRow = ({ label, count, max, highlight }) => (
-  <div className="analytics-bar-row">
-    <div className="analytics-bar-label">
-      {label} {highlight && <span className="analytics-bar-you">(You)</span>}
-    </div>
-    <div className="analytics-bar-track">
-      <div
-        className="analytics-bar-fill"
-        style={{ width: `${max ? Math.max((count / max) * 100, 4) : 0}%` }}
-      />
-    </div>
-    <div className="analytics-bar-count">{count}</div>
-  </div>
-);
-
 const ActivityLogs = () => {
   const { toasts, removeToast, toast } = useToast();
   const { user } = useAuth();
@@ -155,7 +140,7 @@ const { confirmState, confirm, handleCancel, handleConfirm, setLoading: setConfi
   const fetchAnalytics = useCallback(async () => {
     setAnalyticsLoading(true);
     try {
-      const res = await axios.get(`${API}/api/activity-logs/analytics`);
+      const res = await axios.get(`${API}/api/activity-logs/analytics`, { ttl: 60000 }); // not refetched on every tab switch
       if (res.data.success) {
         setAnalytics(res.data);
         setIsAdmin(res.data.isAdmin);
@@ -267,8 +252,6 @@ const handleBulkDelete = async () => {
   }
 };
 
-  const maxUserCount = analytics?.byUser?.[0]?.count || 0;
-  const maxActionCount = analytics?.byAction?.[0]?.count || 0;
 
   return (
     <div>
@@ -340,7 +323,7 @@ const handleBulkDelete = async () => {
       )}
 
       {activeTab === 'analytics' && (
-        <div className="card">
+        <div className="card aw-card">
           {analyticsLoading ? (
             <div className="table-loading">
               {[...Array(4)].map((_, i) => <div key={i} className="skeleton-row" />)}
@@ -351,60 +334,7 @@ const handleBulkDelete = async () => {
               <p>No analytics available yet</p>
             </div>
           ) : (
-            <>
-              <div className="analytics-summary-row">
-                <div className="analytics-summary-card">
-                  <span className="analytics-summary-value">{analytics.totalLogs}</span>
-                  <span className="analytics-summary-label">
-                    {analytics.isAdmin ? 'Total Org Activity' : 'Your Total Activity'}
-                  </span>
-                </div>
-                <div className="analytics-summary-card">
-                  <span className="analytics-summary-value">{analytics.byAction?.length || 0}</span>
-                  <span className="analytics-summary-label">Distinct Action Types</span>
-                </div>
-                {analytics.isAdmin && (
-                  <div className="analytics-summary-card">
-                    <span className="analytics-summary-value">{analytics.byUser?.length || 0}</span>
-                    <span className="analytics-summary-label">Active Members</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="settings-divider" />
-
-              {analytics.isAdmin && (
-                <>
-                  <div className="settings-section-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <RiCheckboxMultipleLine size={13} /> Activity by Member
-                  </div>
-                  <div className="analytics-bar-list">
-                    {analytics.byUser.map(u => (
-                      <BarRow
-                        key={u.email}
-                        label={u.email === 'External' ? 'External Users' : u.email}
-                        count={u.count}
-                        max={maxUserCount}
-                        highlight={u.email === analytics.currentUserEmail}
-                      />
-                    ))}
-                  </div>
-                  <div className="settings-divider" />
-                </>
-              )}
-
-              <div className="settings-section-label">Activity by Action Type</div>
-              <div className="analytics-bar-list">
-                {analytics.byAction.map(a => (
-                  <BarRow
-                    key={a.action}
-                    label={a.action.charAt(0).toUpperCase() + a.action.slice(1)}
-                    count={a.count}
-                    max={maxActionCount}
-                  />
-                ))}
-              </div>
-            </>
+            <ActivityWave analytics={analytics} actionTone={getActionColor} />
           )}
         </div>
       )}
@@ -441,13 +371,7 @@ const handleBulkDelete = async () => {
               </p>
             </div>
           </div>
-          <button
-            className="icon-btn"
-            onClick={() => setSelectedLog(null)}
-            style={{ flexShrink: 0 }}
-          >
-            <RiCloseLine size={18} />
-          </button>
+          <CloseButton onClick={() => setSelectedLog(null)} />
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '4px 20px 24px' }}>

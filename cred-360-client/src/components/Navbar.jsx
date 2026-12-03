@@ -1,12 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { PiBugBeetle } from 'react-icons/pi';
 import { useProfile } from '../context/ProfileContext';
 import { useNavbar } from '../context/NavbarContext';
 import NotificationPanel from './NotificationPanel';
 import GlobalSearch from './GlobalSearch';
 import Tooltip from './Tooltip';
 import KeyShareLogo from './KeyShareLogo';
+import { startTour } from './AppTour';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useNotifications } from '../context/NotificationContext';
 import {
@@ -14,7 +16,7 @@ import {
   RiUserLine, RiLogoutBoxLine,
   RiNotification3Line, RiShieldUserLine,
   RiMenuLine, RiMenuFoldLine, RiSettings3Line,
-  RiSearchLine, RiFilterLine, RiTeamLine
+  RiSearchLine, RiFilterLine, RiTeamLine, RiCompass3Line
 } from 'react-icons/ri';
 
 // ── Breadcrumb config ────────────────────────────────────────
@@ -52,6 +54,7 @@ const Navbar = ({ collapsed, onToggleSidebar }) => {
 
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [notifOpen,    setNotifOpen]    = useState(false);
+  const [notifMounted, setNotifMounted] = useState(false); // stays true while the drawer slides out
   const [searchOpen,   setSearchOpen]   = useState(false);
   const dropdownRef                     = useRef(null);
   const breadcrumb                      = getBreadcrumb(location.pathname);
@@ -174,14 +177,36 @@ const Navbar = ({ collapsed, onToggleSidebar }) => {
         >
           <RiSearchLine size={14} />
           <span>Search...</span>
-          <span style={{ marginLeft: 'auto', fontSize: '10px', opacity: 0.5 }}>⌘K</span>
+          <span style={{ marginLeft: 'auto', fontSize: '10px', color: 'var(--text-secondary)' }}>⌘K</span>
         </div>
 
         <GlobalSearch open={searchOpen} onClose={() => setSearchOpen(false)} />
 
+        <Tooltip label="Bug reports">
+          <button
+            className={`nav-icon-btn ${location.pathname === '/bugs' ? 'active' : ''}`}
+            onClick={() => goTo('/bugs')}
+            aria-label="Bug reports"
+            aria-current={location.pathname === '/bugs' ? 'page' : undefined}
+          >
+            <PiBugBeetle size={18} />
+          </button>
+        </Tooltip>
+
         <Tooltip label={theme === 'light' ? 'Dark mode' : 'Light mode'}>
-          <button className="nav-icon-btn" onClick={toggleTheme} aria-label="Toggle theme">
-            {theme === 'light' ? <RiMoonLine size={17} /> : <RiSunLine size={17} />}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={theme === 'dark'}
+            aria-label="Dark mode"
+            className={`theme-switch ${theme === 'dark' ? 'is-dark' : ''}`}
+            onClick={toggleTheme}
+          >
+            <RiSunLine className="theme-switch-icon sun" size={13} aria-hidden="true" />
+            <RiMoonLine className="theme-switch-icon moon" size={13} aria-hidden="true" />
+            <span className="theme-switch-knob" aria-hidden="true">
+              {theme === 'dark' ? <RiMoonLine size={13} /> : <RiSunLine size={13} />}
+            </span>
           </button>
         </Tooltip>
 
@@ -190,13 +215,20 @@ const Navbar = ({ collapsed, onToggleSidebar }) => {
             <button
               className="nav-icon-btn"
               onClick={() => { setNotifOpen(p => !p); setDropdownOpen(false); }}
-              aria-label="Notifications"
+              aria-label={unreadCount > 0 ? `${unreadCount > 9 ? '9+' : unreadCount} unread notifications` : 'Notifications'}
             >
               <RiNotification3Line size={17} />
               {unreadCount > 0 && <span className="notif-count">{unreadCount > 9 ? '9+' : unreadCount}</span>}
             </button>
           </Tooltip>
-          {notifOpen && <NotificationPanel onClose={() => setNotifOpen(false)} />}
+          {(notifOpen || notifMounted) && (
+            <NotificationPanel
+              open={notifOpen}
+              onOpened={() => setNotifMounted(true)}
+              onClose={() => setNotifOpen(false)}
+              onExited={() => setNotifMounted(false)}
+            />
+          )}
         </div>
 
         <div className="navbar-sep" />
@@ -235,6 +267,9 @@ const Navbar = ({ collapsed, onToggleSidebar }) => {
               </button>
               <button className="dropdown-item" onClick={() => goTo('/settings')}>
                 <RiShieldUserLine size={15} /> Security
+              </button>
+              <button className="dropdown-item" onClick={() => { goTo('/'); setTimeout(startTour, 300); }}>
+                <RiCompass3Line size={15} /> Take the tour
               </button>
 
               <div className="dropdown-divider" />

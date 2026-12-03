@@ -1,0 +1,55 @@
+/* Notifications as a right-hand offcanvas (components/NotificationPanel.jsx).
+   Loaded after the theme files; the doubled class beats their `.notif-panel` popover rules. */
+
+.notif-drawer-root {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  pointer-events: none;
+}
+.notif-drawer-root.is-open { pointer-events: auto; }
+
+.notif-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 10, 25, 0.38);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  opacity: 0;
+  transition: opacity 0.42s cubic-bezier(0.32, 0.72, 0, 1);
+}
+.notif-drawer-root.is-open .notif-drawer-backdrop { opacity: 1; }
+
+.notif-panel.notif-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: auto;
+  width: min(420px, 100vw);
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  border-radius: 18px 0 0 18px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  box-shadow: -18px 0 50px rgba(0, 0, 0, 0.18);
+  animation: none;
+  transform: translate3d(100%, 0, 0);
+  transition: transform 0.42s cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: transform;
+  outline: none;
+}
+.notif-drawer-root.is-open .notif-panel.notif-drawer { transform: translate3d(0, 0, 0); }
+
+.notif-panel.notif-drawer .notif-body { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; overflow-anchor: none; }
+.notif-panel.notif-drawer .notif-header { padding: 18px 20px; }
+
+@media (max-width: 480px) {
+  .notif-panel.notif-drawer { width: 100vw; border-radius: 0; border-left: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notif-drawer-backdrop,
+  .notif-panel.notif-drawer { transition: none !important; }
+}

@@ -9,12 +9,7 @@ export const AuthProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Local UI preview only (REACT_APP_PREVIEW=1): skip sign-in with a demo admin.
-    if (process.env.REACT_APP_PREVIEW === '1') {
-      setUser({ first_name: 'Alex', last_name: 'Morgan', email_id: 'alex@example.com', role_details: { role_name: 'App Administrator' }, role: 'Admin' });
-      setLoading(false);
-      return;
-    }
+    // Local UI preview (REACT_APP_PREVIEW=1): services/previewMock answers this fetch with a demo admin.
     fetch(`${API}/api/userinfo`, { credentials: 'include' })
       .then(async (res) => {
         // 401 = not signed in → App shows the embedded Login page

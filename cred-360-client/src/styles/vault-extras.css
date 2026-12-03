@@ -1,0 +1,156 @@
+/* Favourites, leaked-password check and the inactivity sign-out (Passwords, Dashboard, IdleLogout). */
+
+/* ── Favourite star ── */
+.fav-star {
+  display: inline-grid; place-items: center;
+  flex-shrink: 0;
+  width: 26px; height: 26px;
+  padding: 0;
+  border: 0; border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted, var(--text-secondary));
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+.fav-star:hover { color: #f5b301; background: color-mix(in srgb, #f5b301 14%, transparent); }
+.fav-star.on { color: #f5b301; }
+.fav-star.on svg { animation: fav-pop 0.3s ease; }
+.fav-star:active { transform: scale(0.88); }
+.fav-star:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.fav-star-spacer { display: inline-block; width: 26px; flex-shrink: 0; }
+.vc-head .fav-star { margin-left: 2px; }
+@keyframes fav-pop { 0% { transform: scale(0.6); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
+
+/* ── Leaked badge ── */
+.leak-badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-left: 6px;
+  padding: 1px 7px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em;
+  color: var(--danger, #dc2626);
+  background: var(--danger-bg, rgba(220, 38, 38, 0.12));
+  border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 35%, transparent);
+  border-radius: 999px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* ── Form hint under the password field ── */
+.breach-hint {
+  display: flex; align-items: center; gap: 6px;
+  margin: 6px 0 0;
+  font-size: 12px; line-height: 1.4;
+}
+.breach-hint svg { flex-shrink: 0; }
+.breach-hint.leaked { color: var(--danger, #dc2626); font-weight: 600; }
+.breach-hint.clean { color: var(--success, #16a34a); }
+.breach-hint.muted { color: var(--text-muted, var(--text-secondary)); }
+
+/* ── Dashboard: leak row and Recent / Favourites switch ── */
+.nx-leak { margin: 10px 0 2px; }
+.nx-leak-row {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  font: inherit; font-size: 12.5px; font-weight: 600; text-align: left;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.nx-leak-row span { flex: 1; min-width: 0; }
+button.nx-leak-row:hover { border-color: var(--primary); }
+.nx-leak-row:disabled { cursor: progress; opacity: 0.7; }
+.nx-leak-row.bad { color: var(--danger, #dc2626); background: var(--danger-bg, rgba(220, 38, 38, 0.1)); border-style: solid; border-color: color-mix(in srgb, var(--danger, #dc2626) 35%, transparent); }
+.nx-leak-row.good { color: var(--success, #16a34a); background: var(--success-bg, rgba(22, 163, 74, 0.1)); border-style: solid; border-color: transparent; cursor: default; }
+.nx-leak-err { margin: 6px 2px 0; font-size: 12px; color: var(--danger, #dc2626); }
+
+.nx-seg {
+  display: inline-flex; gap: 2px;
+  padding: 3px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.nx-seg button {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 4px 10px;
+  font: inherit; font-size: 12.5px; font-weight: 600;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0; border-radius: 7px;
+  cursor: pointer;
+}
+.nx-seg button.on { color: var(--text-primary); background: var(--card-bg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15); }
+.nx-seg button.on svg { color: #f5b301; }
+.nx-tx-leak { margin-left: 6px; color: var(--danger, #dc2626); vertical-align: -1px; }
+
+/* ── Inactivity warning ── */
+.idle-overlay {
+  position: fixed; inset: 0; z-index: 30000;
+  display: grid; place-items: center;
+  padding: 16px;
+  background: rgba(5, 10, 25, 0.62);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  animation: idle-fade 0.2s ease;
+}
+.idle-card {
+  width: min(400px, 100%);
+  padding: 26px 24px 20px;
+  text-align: center;
+  color: var(--text-primary);
+  background: var(--card-bg, var(--bg-primary));
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+.idle-icon {
+  display: inline-grid; place-items: center;
+  width: 54px; height: 54px;
+  border-radius: 50%;
+  color: var(--warning, #d97706);
+  background: var(--warning-bg, rgba(217, 119, 6, 0.14));
+}
+.idle-title { margin: 14px 0 6px; font-size: 19px; font-weight: 700; }
+.idle-text { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--text-secondary); }
+.idle-count { margin: 10px 0 18px; font-size: 34px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--warning, #d97706); }
+.idle-actions { display: flex; gap: 10px; justify-content: center; }
+.idle-actions .btn { flex: 1; justify-content: center; }
+@keyframes idle-fade { from { opacity: 0; } to { opacity: 1; } }
+
+.login-idle-notice {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  font-size: 12.5px; line-height: 1.45;
+  color: var(--warning, #b45309);
+  background: var(--warning-bg, rgba(217, 119, 6, 0.12));
+  border-radius: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fav-star, .nx-leak-row { transition: none; }
+  .fav-star.on svg, .idle-overlay { animation: none; }
+}
+
+
+/* Dashboard Health Score card: the whole card opens the Passwords page */
+.nx-c1-link {
+  cursor: pointer;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, filter 0.2s ease;
+}
+.nx-c1-link:hover { transform: translateY(-3px); filter: brightness(1.05); }
+.nx-c1-link:active { transform: translateY(-1px); }
+.nx-c1-link:focus-visible { outline: 2px solid var(--on-clay, #fff); outline-offset: -5px; }
+.nx-c1-go {
+  position: absolute; top: 16px; right: 16px;
+  opacity: 0.7;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+.nx-c1-link:hover .nx-c1-go { opacity: 1; transform: translateX(3px); }
+@media (prefers-reduced-motion: reduce) {
+  .nx-c1-link, .nx-c1-go { transition: none; }
+  .nx-c1-link:hover { transform: none; }
+}

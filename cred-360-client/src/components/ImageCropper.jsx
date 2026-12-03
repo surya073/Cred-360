@@ -1,6 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import Cropper from 'react-easy-crop';
 import { RiCheckLine, RiCloseLine } from 'react-icons/ri';
+import CloseButton from './CloseButton';
 
 const createImage = (url) =>
   new Promise((resolve, reject) => {
@@ -49,7 +50,7 @@ const ImageCropper = ({ imageSrc, onCropDone, onCancel }) => {
       <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title">Crop Profile Photo</h2>
-          <button className="modal-close" onClick={onCancel}>✕</button>
+          <CloseButton onClick={onCancel} />
         </div>
         <div className="modal-body" style={{ padding: 0 }}>
           <div className="cropper-wrap">

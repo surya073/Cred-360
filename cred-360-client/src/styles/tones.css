@@ -1,0 +1,31 @@
+/* Universal badge / pill / icon-chip colours.
+   --tone-<name>      text + icon colour  (darker in light mode, lighter in dark mode)
+   --tone-<name>-bg   soft translucent tint that sits on ANY surface, light or dark
+   Use these instead of hard-coded pastel hex values (#eff6ff, #f0fdf4 …), which stay pale in dark themes. */
+:root {
+  --tone-blue:   #1d4ed8;  --tone-blue-bg:   color-mix(in srgb, #3b82f6 13%, transparent);
+  --tone-green:  #15803d;  --tone-green-bg:  color-mix(in srgb, #22c55e 14%, transparent);
+  --tone-amber:  #a16207;  --tone-amber-bg:  color-mix(in srgb, #eab308 16%, transparent);
+  --tone-red:    #dc2626;  --tone-red-bg:    color-mix(in srgb, #ef4444 12%, transparent);
+  --tone-violet: #6d28d9;  --tone-violet-bg: color-mix(in srgb, #8b5cf6 13%, transparent);
+  --tone-sky:    #0369a1;  --tone-sky-bg:    color-mix(in srgb, #0ea5e9 13%, transparent);
+  --tone-slate:  #475569;  --tone-slate-bg:  color-mix(in srgb, #64748b 14%, transparent);
+}
+html[data-theme="dark"] {
+  --tone-blue:   #93c5fd;  --tone-blue-bg:   color-mix(in srgb, #3b82f6 24%, transparent);
+  --tone-green:  #86efac;  --tone-green-bg:  color-mix(in srgb, #22c55e 22%, transparent);
+  --tone-amber:  #fcd34d;  --tone-amber-bg:  color-mix(in srgb, #eab308 22%, transparent);
+  --tone-red:    #fca5a5;  --tone-red-bg:    color-mix(in srgb, #ef4444 24%, transparent);
+  --tone-violet: #c4b5fd;  --tone-violet-bg: color-mix(in srgb, #8b5cf6 26%, transparent);
+  --tone-sky:    #7dd3fc;  --tone-sky-bg:    color-mix(in srgb, #0ea5e9 22%, transparent);
+  --tone-slate:  #cbd5e1;  --tone-slate-bg:  color-mix(in srgb, #94a3b8 20%, transparent);
+}
+
+/* Ready-made classes for new code */
+.tone-blue   { background: var(--tone-blue-bg);   color: var(--tone-blue); }
+.tone-green  { background: var(--tone-green-bg);  color: var(--tone-green); }
+.tone-amber  { background: var(--tone-amber-bg);  color: var(--tone-amber); }
+.tone-red    { background: var(--tone-red-bg);    color: var(--tone-red); }
+.tone-violet { background: var(--tone-violet-bg); color: var(--tone-violet); }
+.tone-sky    { background: var(--tone-sky-bg);    color: var(--tone-sky); }
+.tone-slate  { background: var(--tone-slate-bg);  color: var(--tone-slate); }

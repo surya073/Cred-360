@@ -9,6 +9,8 @@ import {
   RiFolderLine, RiKeyLine, RiTimeLine,
   RiEyeLine, RiShieldLine
 } from 'react-icons/ri';
+import CloseButton from '../components/CloseButton';
+import { Num } from '../components/Skeleton';
 
 const API = '/server/cred_360_function';
 
@@ -229,38 +231,38 @@ const ShareManager = () => {
 
       <div className="stats-grid" style={{ marginBottom: 16 }}>
         <div className="stat-card">
-          <div className="stat-icon" style={{ background: '#eff6ff18', color: '#2563eb' }}>
+          <div className="stat-icon" style={{ background: 'var(--tone-blue-bg)', color: 'var(--tone-blue)' }}>
             <RiShareLine size={20} />
           </div>
           <div className="stat-info">
-            <div className="stat-value">{shares.length}</div>
+            <div className="stat-value"><Num loading={loading}>{shares.length}</Num></div>
             <div className="stat-label">Total Shares</div>
           </div>
         </div>
         <div className="stat-card">
-          <div className="stat-icon" style={{ background: '#f0fdf415', color: '#16a34a' }}>
+          <div className="stat-icon" style={{ background: 'var(--tone-green-bg)', color: 'var(--tone-green)' }}>
             <RiShieldLine size={20} />
           </div>
           <div className="stat-info">
-            <div className="stat-value">{activeCount}</div>
+            <div className="stat-value"><Num loading={loading}>{activeCount}</Num></div>
             <div className="stat-label">Active</div>
           </div>
         </div>
         <div className="stat-card">
-          <div className="stat-icon" style={{ background: '#fef2f217', color: '#dc2626' }}>
+          <div className="stat-icon" style={{ background: 'var(--tone-red-bg)', color: 'var(--tone-red)' }}>
             <RiTimeLine size={20} />
           </div>
           <div className="stat-info">
-            <div className="stat-value">{expiredCount}</div>
+            <div className="stat-value"><Num loading={loading}>{expiredCount}</Num></div>
             <div className="stat-label">Expired</div>
           </div>
         </div>
         <div className="stat-card">
-          <div className="stat-icon" style={{ background: '#fdf4ff1c', color: '#7c3aed' }}>
+          <div className="stat-icon" style={{ background: 'var(--tone-violet-bg)', color: 'var(--tone-violet)' }}>
             <RiEyeLine size={20} />
           </div>
           <div className="stat-info">
-            <div className="stat-value">{viewedCount}</div>
+            <div className="stat-value"><Num loading={loading}>{viewedCount}</Num></div>
             <div className="stat-label">Viewed</div>
           </div>
         </div>
@@ -270,6 +272,8 @@ const ShareManager = () => {
         columns={columns}
         rows={rows}
         loading={loading}
+        gridView
+        viewKey="shares"
         dateField="created_time"
         searchKeys={['_item', '_who', 'share_type']}
         searchPlaceholder="Search item, recipient or type…"
@@ -288,7 +292,7 @@ const ShareManager = () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Clear expired shares</h2>
-              <button className="modal-close" onClick={() => setClearOpen(false)} disabled={clearing}>✕</button>
+              <CloseButton onClick={() => setClearOpen(false)} disabled={clearing} />
             </div>
             <div className="modal-body">
               <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginBottom: 12 }}>
@@ -314,7 +318,7 @@ const ShareManager = () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Revoke Share</h2>
-              <button className="modal-close" onClick={() => setRevokeId(null)}>✕</button>
+              <CloseButton onClick={() => setRevokeId(null)} />
             </div>
             <div className="modal-body">
               <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginBottom: 12 }}>

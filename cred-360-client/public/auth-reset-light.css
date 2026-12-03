@@ -1,0 +1,11 @@
+/* keyShare — embedded Catalyst "Forgot password" flow, light theme.
+   Catalyst REPLACES its default stylesheet with this file, so its own embedded_password_reset.css is imported first,
+   then the shared keyShare overrides. Colours match auth-embed-light.css. Loaded by src/pages/Login.jsx. */
+@import url("/__catalyst/auth/static-file?file_name=embedded_password_reset.css");
+@import url("/app/auth-reset-common.css");
+
+:root {
+  color-scheme: light;  /* must match the iframe element so its background can stay transparent */
+  --t: #10263a; --m: #5d7488; --a: #3686b8; --on: #ffffff; --link: #2a74a3; --card: #ffffff; --toast: #10263a;
+  --field: #f1f6fa; --field-f: #ffffff; --line: #d3e1ea; --ring: rgba(54,134,184,.26); --err: #c0392b;
+}

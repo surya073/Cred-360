@@ -6,24 +6,30 @@ import {
   RiArrowDownSLine, RiCloseLine, RiTeamFill, RiReplyLine, RiChat3Line, RiPushpinFill,
   RiPushpinLine, RiFileCopyLine, RiDeleteBinLine, RiEyeLine, RiBarChart2Line, RiAddCircleLine,
   RiBold, RiItalic, RiStrikethrough, RiCodeLine, RiCodeBoxLine, RiDoubleQuotesL, RiListUnordered,
-  RiListOrdered, RiFontSize, RiImageAddLine,
+  RiListOrdered, RiFontSize, RiImageAddLine, RiEditLine,
 } from 'react-icons/ri';
 import MessageBubble from './chat/MessageBubble';
 import Markdown from './chat/Markdown';
 import EmojiPicker from './chat/EmojiPicker';
 import PollModal from './chat/PollModal';
+import { useMention, mentionsIn, ALL_WORDS } from './chat/Mentions';
 import { QUICK_REACTIONS } from './chat/emojiData';
 import { buildChatState, previewOf, isContent } from './chat/chatModel';
-import { subscribe, onLiveChange, isLive } from '../services/realtime';
+import { subscribe, onLiveChange, isLive, verifyRealtime, msSinceEvent } from '../services/realtime';
 import {
-  API, STREAM_API, cmpMsg, stampOf, rewind, utcNow, sortMessages, mergeMessages, groupByDay,
+  API, STREAM_API, colorFor, cmpMsg, stampOf, rewind, utcNow, sortMessages, mergeMessages, groupByDay,
   formatFileSize, wrapSelection, prefixLines,
 } from './chat/chatUtils';
+import CloseButton from './CloseButton';
 
 const PAGE_SIZE        = 80;
 const FOCUS_REFETCH_MS = 60000; // re-check at most once a minute when returning to the tab
 const MAX_FILE_BYTES   = 10 * 1024 * 1024;
 const MAX_ONCE_BYTES   = 5 * 1024 * 1024;
+const ONLINE_MS        = 420000; // a member counts as online this long after their last heartbeat (beats every 3 min)
+const QUIET_VERIFY_MS  = 5 * 60 * 1000; // open chat + this long without any stream event -> check the connection is really delivering
+const TYPING_SEND_MS   = 3000;   // while I type, tell the others at most this often
+const TYPING_TTL_MS    = 5000;   // someone shows as typing this long after their last typing ping
 
 const TeamChat = ({ team, currentUser, members }) => {
   const teamId = String(team.ROWID);
@@ -56,6 +62,13 @@ const TeamChat = ({ team, currentUser, members }) => {
   const [threadEmoji, setThreadEmoji]   = useState(false);
   const [flashId, setFlashId]           = useState(null);
   const [pinIdx, setPinIdx]             = useState(0);
+  const [editingId, setEditingId]     = useState(null);   // message being edited in the composer
+  const [presence, setPresence]         = useState({});     // userId -> last heartbeat (ms); 0 = signed off
+  const [clock, setClock]               = useState(Date.now());
+  const [typing, setTyping]           = useState({});     // userId -> time (ms) their "typing" expires
+  const lastTypingRef = useRef(0);                          // when I last told the others I'm typing
+  const lastPresRef = useRef(0);
+  const sendPresRef = useRef(null);
   const [revealView, setRevealView]     = useState(null);   // opened view-once content
   const { toasts, removeToast, toast } = useToast();
 
@@ -97,15 +110,43 @@ const TeamChat = ({ team, currentUser, members }) => {
     return map;
   }, [members, myId]);
   const otherCount = Object.keys(memberNames).length;
+  const isDm = teamId.startsWith('dm-');
+  // Names that highlight in messages: every member, plus @all / @everyone in team chats.
   const mentionNames = useMemo(
-    () => (members || []).map(m => m.name).filter(Boolean),
-    [members]
+    () => [...(members || []).map(m => m.name).filter(Boolean), ...(isDm ? [] : ALL_WORDS)],
+    [members, isDm]
   );
+  // Mentions of me (by name, or the whole team) get a stronger highlight.
+  const mentionSelf = useMemo(() => {
+    const mine = (members || []).find(m => String(m.user_id) === myId);
+    const name = mine?.name || `${currentUser.first_name || ''} ${currentUser.last_name || ''}`.trim();
+    return [name, ...(isDm ? [] : ALL_WORDS)].filter(Boolean).map(n => n.toLowerCase());
+  }, [members, myId, currentUser, isDm]);
 
   const headerNames = useMemo(() => {
     const others = Object.values(memberNames).sort((a, b) => a.localeCompare(b));
     return others.length ? [...others, 'You'].join(', ') : 'Only you';
   }, [memberNames]);
+
+  // ── presence ───────────────────────────────────────────────────────────────
+  // Members are "online" while their chat sends a heartbeat (every 90s). Content-free pings only.
+  const onlineSet = useMemo(() => {
+    const set = new Set();
+    Object.entries(presence).forEach(([uid, t]) => { if (t && clock - t < ONLINE_MS && memberNames[uid]) set.add(uid); });
+    return set;
+  }, [presence, clock, memberNames]);
+  const onlineNames = useMemo(
+    () => Object.keys(memberNames).filter(id => onlineSet.has(id)).map(id => memberNames[id]),
+    [memberNames, onlineSet]
+  );
+
+  // @mention candidates: everyone in the team except me (team chats only).
+  const mentionPeople = useMemo(() => (isDm ? [] : (members || [])
+    .filter(m => String(m.user_id) !== myId)
+    .map(m => ({ id: String(m.user_id), name: m.name || m.email || '', online: onlineSet.has(String(m.user_id)) }))
+    .filter(p => p.name)), [members, myId, onlineSet, isDm]);
+  const mention = useMention({ inputRef, value: text, setValue: setText, people: mentionPeople, enabled: !isDm, teamSize: (members || []).length });
+  const threadMention = useMention({ inputRef: threadInputRef, value: threadText, setValue: setThreadText, people: mentionPeople, enabled: !isDm, teamSize: (members || []).length });
 
   // ── derived chat state (messages + folded action events) ───────────────────
   const chat = useMemo(() => buildChatState(messages, myId), [messages, myId]);
@@ -128,13 +169,86 @@ const TeamChat = ({ team, currentUser, members }) => {
     axios.post(`${STREAM_API}/api/ping`, { team_id: teamId, t, id: id ? String(id) : undefined }).catch(() => {});
   }, [teamId]);
 
+  const sendPresence = useCallback((on = 1) => {
+    if (!liveRef.current) return;
+    lastPresRef.current = Date.now();
+    axios.post(`${STREAM_API}/api/ping`, { team_id: teamId, t: 'pres', on }).catch(() => {});
+  }, [teamId]);
+  sendPresRef.current = sendPresence;
+
+  // ── typing indicator ───────────────────────────────────────────────────────
+  // Content-free pings: "I'm typing" at most every few seconds while the composer has text, and an
+  // explicit "stopped" when it's emptied or the message is sent. Receivers also expire it on their own.
+  const sendTyping = useCallback((on = 1) => {
+    if (!liveRef.current) return;
+    if (on) {
+      const nowMs = Date.now();
+      if (nowMs - lastTypingRef.current < TYPING_SEND_MS) return;
+      lastTypingRef.current = nowMs;
+    } else {
+      if (!lastTypingRef.current) return; // never said I was typing
+      lastTypingRef.current = 0;
+    }
+    axios.post(`${STREAM_API}/api/ping`, { team_id: teamId, t: 'typing', on }).catch(() => {});
+  }, [teamId]);
+
+  // Stop telling people I'm typing when I leave this chat, and forget everyone else's typing.
+  useEffect(() => () => {
+    if (lastTypingRef.current) axios.post(`${STREAM_API}/api/ping`, { team_id: teamId, t: 'typing', on: 0 }).catch(() => {});
+    lastTypingRef.current = 0;
+    setTyping({});
+  }, [teamId]);
+
+  // Drop typing entries that have expired (a lost "stopped" ping must never leave "typing…" stuck).
+  useEffect(() => {
+    if (!Object.keys(typing).length) return undefined;
+    const id = setInterval(() => {
+      const nowMs = Date.now();
+      setTyping(prev => {
+        const next = {};
+        Object.entries(prev).forEach(([uid, exp]) => { if (exp > nowMs) next[uid] = exp; });
+        return Object.keys(next).length === Object.keys(prev).length ? prev : next;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [typing]);
+
+  const typingNames = useMemo(() => {
+    const names = Object.keys(typing).map(uid => memberNames[uid]).filter(Boolean).sort((a, b) => a.localeCompare(b));
+    if (!names.length) return '';
+    const first = (n) => String(n).split(' ')[0];
+    if (names.length === 1) return `${first(names[0])} is typing`;
+    if (names.length === 2) return `${first(names[0])} and ${first(names[1])} are typing`;
+    return `${first(names[0])}, ${first(names[1])} and ${names.length - 2} other${names.length - 2 > 1 ? 's' : ''} are typing`;
+  }, [typing, memberNames]);
+
+  // Heartbeat while this chat is open, visible and the socket is live; sign off when leaving.
+  useEffect(() => {
+    if (!live) return undefined;
+    sendPresence(1);
+    const beat = setInterval(() => { if (!document.hidden) sendPresence(1); }, 180000);
+    const tick = setInterval(() => setClock(Date.now()), 15000);
+    const onVis = () => { if (!document.hidden) sendPresence(1); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(beat); clearInterval(tick);
+      document.removeEventListener('visibilitychange', onVis);
+      lastPresRef.current = 0;
+      axios.post(`${STREAM_API}/api/ping`, { team_id: teamId, t: 'pres', on: 0 }).catch(() => {});
+    };
+  }, [live, teamId, sendPresence]);
+
   // Tell the server I've read others' messages (debounced, only while visible).
   const markRead = useCallback(() => {
     clearTimeout(readTimerRef.current);
     readTimerRef.current = setTimeout(() => {
       if (document.hidden) return;
       axios.patch(`${url}/read`)
-        .then(r => { if (r.data?.marked) pingStream('read'); })
+        .then(r => {
+          if (!r.data?.marked) return;
+          // the "seen" event row (carries the read time) reaches the sender through a normal sync ping
+          if (r.data.event?.ROWID) pingStream('msg', r.data.event.ROWID); else pingStream('read');
+        })
         .catch(() => {});
     }, 1500);
   }, [url, pingStream]);
@@ -153,7 +267,9 @@ const TeamChat = ({ team, currentUser, members }) => {
     });
   }, []);
 
-  const hasOthersContent = (rows) => rows.some(m => isContent(m) && String(m.sender_id) !== myId);
+  // true only if someone else's message is still unread by me, so an already-read sync costs no request
+  const hasOthersContent = (rows) => rows.some(m => isContent(m) && String(m.sender_id) !== myId
+    && !String(m.read_by || '').split(',').map(x => x.trim()).includes(myId));
 
   // First page (latest messages).
   const loadInitial = useCallback(async () => {
@@ -239,6 +355,7 @@ const TeamChat = ({ team, currentUser, members }) => {
     setMessages([]); setHasMore(false);
     setSeenId(null); setAtBottom(true); setShowEmoji(false); setStaged(null);
     setMenu(null); setReplyToId(null); setThreadId(null); setOnceMode(false); setPinIdx(0);
+    setEditingId(null); setPresence({});
     loadInitial();
 
     const onVisibility = () => {
@@ -263,6 +380,28 @@ const TeamChat = ({ team, currentUser, members }) => {
     });
     const offPing = subscribe((p) => {
       if (p?.t === 'notif') return; // addressed to the notification bell, not the chat
+      if (p?.t === 'pres') {
+        if (String(p.team_id) !== teamIdRef.current) return;
+        const uid = String(p.uid);
+        const nowMs = Date.now();
+        setClock(nowMs);
+        setPresence(prev => {
+          const wasOn = prev[uid] && nowMs - prev[uid] < ONLINE_MS;
+          // someone just appeared: answer once so they see me online straight away (throttled, no loops)
+          if (p.on !== 0 && !wasOn && nowMs - lastPresRef.current > 5000) setTimeout(() => sendPresRef.current?.(1), 300 + Math.random() * 700);
+          return { ...prev, [uid]: p.on === 0 ? 0 : nowMs };
+        });
+        return;
+      }
+      if (p?.t === 'typing') {
+        if (String(p.team_id) !== teamIdRef.current) return;
+        const uid = String(p.uid);
+        setTyping(prev => {
+          if (p.on === 0) { if (!(uid in prev)) return prev; const { [uid]: _gone, ...rest } = prev; return rest; }
+          return { ...prev, [uid]: Date.now() + TYPING_TTL_MS };
+        });
+        return;
+      }
       if (p?.t === 'read') {
         // someone read the chat: tick my messages locally, zero requests
         if (p.team_id === undefined || String(p.team_id) === teamIdRef.current) {
@@ -280,6 +419,29 @@ const TeamChat = ({ team, currentUser, members }) => {
     });
     return () => { offLive(); offPing(); liveRef.current = false; };
   }, [myId]);
+
+  // Safety net: the stream can go deaf without any error. While this chat is open and visible, if nothing
+  // has arrived for a minute, have the realtime layer verify the connection (it rebuilds a dead socket
+  // and this chat then catches up through onLiveChange). Rate limited inside, and skipped while events flow.
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (document.hidden) return;
+      if (msSinceEvent() > QUIET_VERIFY_MS) verifyRealtime();
+    }, 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  // A message from someone means they've stopped typing, even if their "stopped" ping never arrived.
+  useEffect(() => {
+    if (!messages.length) return;
+    const sender = String(messages[messages.length - 1].sender_id || '');
+    if (!sender) return;
+    setTyping(prev => {
+      if (!(sender in prev)) return prev;
+      const { [sender]: _gone, ...rest } = prev;
+      return rest;
+    });
+  }, [messages]);
 
   // ── scrolling ───────────────────────────────────────────────────────────────
   const newestId = useMemo(() => {
@@ -395,11 +557,30 @@ const TeamChat = ({ team, currentUser, members }) => {
     postMessage(tempId, payload);
   };
 
+  const startEdit = (item) => {
+    setEditingId(item.id); setReplyToId(null); setOnceMode(false);
+    setText(item.text || '');
+    requestAnimationFrame(() => { const el = inputRef.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); autoGrow(el); } });
+  };
+  const cancelEdit = () => {
+    setEditingId(null); setText('');
+    if (inputRef.current) inputRef.current.style.height = 'auto';
+  };
+
   const sendText = () => {
     const msg = text.trim();
     if (!msg) return;
+    if (editingId) {
+      const item = chat.byId.get(editingId);
+      cancelEdit();
+      if (!item) toast.error('That message is no longer available');
+      else if (msg !== item.text) sendEvent(item, { op: 'edit', x: msg });
+      return;
+    }
+    sendTyping(0);
     submitMessage({
       message: msg,
+      ...(!isDm && !onceMode ? mentionsIn(msg, mentionPeople) : {}),
       ...(onceMode ? { once: true } : {}),
       ...(!onceMode && replyToId ? { reply_to: replyToId } : {}),
     });
@@ -410,7 +591,7 @@ const TeamChat = ({ team, currentUser, members }) => {
   const sendThreadText = () => {
     const msg = threadText.trim();
     if (!msg || !threadId) return;
-    submitMessage({ message: msg, thread_id: threadId });
+    submitMessage({ message: msg, thread_id: threadId, ...(!isDm ? mentionsIn(msg, mentionPeople) : {}) });
     setThreadText(''); setThreadEmoji(false);
     if (threadInputRef.current) threadInputRef.current.style.height = 'auto';
   };
@@ -424,7 +605,7 @@ const TeamChat = ({ team, currentUser, members }) => {
   const sendEvent = useCallback(async (item, payload) => {
     const tmpId = `tmp-evt-${Date.now()}-${tmpSeq.current++}`;
     const t = String(item.id);
-    const body = { o: payload.op, t, ...(payload.e !== undefined ? { e: payload.e } : {}), ...(payload.i ? { i: payload.i } : {}) };
+    const body = { o: payload.op, t, ...(payload.e !== undefined ? { e: payload.e } : {}), ...(payload.i ? { i: payload.i } : {}), ...(payload.x !== undefined ? { x: payload.x } : {}) };
     setMessages(prev => [...prev, {
       ROWID: tmpId, _tmp: true, message_type: 'evt', sender_id: myId, sender_name: 'You',
       message: JSON.stringify(body), created_time: utcNow(), read_by: myId,
@@ -563,16 +744,18 @@ const TeamChat = ({ team, currentUser, members }) => {
   const format = (kind) => applyEdit(inputRef.current, text, setText, FORMATS[kind]);
 
   const handleKeyDown = (e) => {
+    if (mention.onKeyDown(e)) return; // the @mention list is open and used the key
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); format('bold'); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); format('italic'); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); format('code'); return; }
     if (mod && e.shiftKey && e.key.toLowerCase() === 'x') { e.preventDefault(); format('strike'); return; }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); }
-    else if (e.key === 'Escape') { setShowEmoji(false); setAttachOpen(false); if (replyToId) setReplyToId(null); }
+    else if (e.key === 'Escape') { setShowEmoji(false); setAttachOpen(false); if (replyToId) setReplyToId(null); if (editingId) cancelEdit(); }
   };
 
   const handleThreadKeyDown = (e) => {
+    if (threadMention.onKeyDown(e)) return;
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendThreadText(); }
     else if (e.key === 'Escape') setThreadEmoji(false);
   };
@@ -628,7 +811,7 @@ const TeamChat = ({ team, currentUser, members }) => {
 
   // shared props for every bubble
   const bubbleProps = {
-    myId, memberNames, mentionNames, otherCount, byId: chat.byId,
+    myId, memberNames, mentionNames, mentionSelf, otherCount, byId: chat.byId, seenAt: chat.seenAt, online: onlineSet,
     onOpenImage: openImage, onMenu: openMenu, onReact: react, onVote: vote, onReveal: reveal,
     onOpenThread: openThread, onJump: jumpTo, onRetry: retrySend,
   };
@@ -653,7 +836,19 @@ const TeamChat = ({ team, currentUser, members }) => {
           <div className="chat-group-avatar"><RiTeamFill size={20} /></div>
           <div className="chat-header-text">
             <div className="chat-header-title">{team.name}</div>
-            <div className="chat-header-sub" title={headerNames}>{headerNames}</div>
+            <div className="chat-header-sub" title={headerNames}>
+              {onlineNames.length
+                ? <><span className="chat-online-dot" /> <b>{onlineNames.length + (live ? 1 : 0)} online</b> · {[...(live ? ['You'] : []), ...onlineNames].join(', ')}</>
+                : headerNames}
+            </div>
+          </div>
+          <div className="chat-presence" aria-label="Members">
+            {Object.keys(memberNames).slice(0, 6).map(id => (
+              <span key={id} className={`chat-pres-ava ${onlineSet.has(id) ? 'on' : ''}`} style={{ background: colorFor(id) }} title={`${memberNames[id]} · ${onlineSet.has(id) ? 'online' : 'offline'}`}>
+                {memberNames[id].charAt(0).toUpperCase()}<i />
+              </span>
+            ))}
+            {Object.keys(memberNames).length > 6 && <span className="chat-pres-more">+{Object.keys(memberNames).length - 6}</span>}
           </div>
           <span className={`chat-live ${live ? 'on' : ''}`} title={live ? 'Receiving messages instantly' : 'Live updates are off — use refresh'}>
             <i /> {live ? 'Live' : 'Offline'}
@@ -681,9 +876,13 @@ const TeamChat = ({ team, currentUser, members }) => {
 
         <div className="chat-messages" ref={scrollRef} onScroll={onScroll}>
           {loading ? (
-            <div className="chat-empty">
-              <div className="chat-spinner" style={{ width: 28, height: 28, margin: '0 auto 12px' }} />
-              <p>Loading messages...</p>
+            <div className="chat-skel" aria-busy="true" aria-label="Loading messages">
+              {[['', 52], ['', 34], ['mine', 44], ['', 28], ['mine', 38]].map(([side, w], i) => (
+                <div key={i} className={`chat-skel-msg ${side}`}>
+                  {!side && <span className="skel" style={{ width: 30, height: 30, borderRadius: '50%' }} />}
+                  <span className="chat-skel-bubble" style={{ width: `${w}%` }} />
+                </div>
+              ))}
             </div>
           ) : loadError ? (
             <div className="chat-empty">
@@ -738,6 +937,12 @@ const TeamChat = ({ team, currentUser, members }) => {
         {dragOver && <div className="chat-drop-hint">Drop a file to send</div>}
 
         <div className="chat-composer">
+        {typingNames && (
+          <div className="chat-typing" role="status" aria-live="polite">
+            <span className="chat-typing-dots" aria-hidden="true"><i /><i /><i /></span>
+            <span className="chat-typing-text">{typingNames}…</span>
+          </div>
+        )}
         {staged && (
           <div className="chat-staged">
             <button className="chat-staged-close" onClick={clearStaged} disabled={uploading} title="Cancel"><RiCloseLine size={18} /></button>
@@ -772,6 +977,8 @@ const TeamChat = ({ team, currentUser, members }) => {
           </>
         )}
 
+        {mention.popover}
+
         {attachOpen && (
           <>
             <div className="chat-popover-backdrop" onMouseDown={() => setAttachOpen(false)} />
@@ -783,6 +990,13 @@ const TeamChat = ({ team, currentUser, members }) => {
               </button>
             </div>
           </>
+        )}
+
+        {editingId && (
+          <div className="chat-compose-ctx editing">
+            <div className="chat-compose-ctx-text"><b><RiEditLine size={14} /> Editing message</b><span>Press Enter to save · Esc to cancel</span></div>
+            <button className="chat-icon-btn" onClick={cancelEdit} title="Cancel edit"><RiCloseLine size={18} /></button>
+          </div>
         )}
 
         {(replyTo || onceMode) && (
@@ -831,15 +1045,21 @@ const TeamChat = ({ team, currentUser, members }) => {
           <textarea
             ref={inputRef}
             className="chat-input"
-            placeholder={onceMode ? 'Type a view-once message' : 'Type a message'}
+            placeholder={editingId ? 'Edit your message' : onceMode ? 'Type a view-once message' : 'Type a message'}
             value={text}
             maxLength={4000}
-            onChange={e => { setText(e.target.value); autoGrow(e.target); }}
+            onChange={e => {
+              const v = e.target.value;
+              setText(v); autoGrow(e.target);
+              if (!editingId) sendTyping(v.trim() ? 1 : 0); // "typing" while there's text, "stopped" when emptied
+            }}
             onKeyDown={handleKeyDown}
+            onSelect={mention.refresh}
+            onBlur={mention.close}
             onPaste={handlePaste}
             rows={1}
           />
-          <button className="chat-send-btn" onClick={sendText} disabled={!text.trim()} title="Send">
+          <button className="chat-send-btn" onClick={sendText} disabled={!text.trim()} title={editingId ? 'Save edit' : 'Send'}>
             <RiSendPlaneLine size={20} />
           </button>
         </div>
@@ -853,7 +1073,7 @@ const TeamChat = ({ team, currentUser, members }) => {
               <b><RiChat3Line size={16} /> Thread</b>
               <span>{threadReplies.length} {threadReplies.length === 1 ? 'reply' : 'replies'}</span>
             </div>
-            <button className="chat-icon-btn" onClick={() => setThreadId(null)} title="Close thread"><RiCloseLine size={20} /></button>
+            <CloseButton onClick={() => setThreadId(null)} label="Close thread" />
           </div>
 
           <div className="chat-thread-body" ref={threadBodyRef}>
@@ -880,6 +1100,7 @@ const TeamChat = ({ team, currentUser, members }) => {
               <div className="chat-popover emoji-pop thread-emoji"><EmojiPicker onPick={insertThreadEmoji} /></div>
             </>
           )}
+          {threadMention.popover}
           <div className="chat-input-bar thread-input">
             <button className="chat-attach-btn" onClick={() => setThreadEmoji(v => !v)} title="Emoji"><RiEmotionLine size={21} /></button>
             <textarea
@@ -887,6 +1108,8 @@ const TeamChat = ({ team, currentUser, members }) => {
               placeholder="Reply in thread" value={threadText}
               onChange={e => { setThreadText(e.target.value); autoGrow(e.target); }}
               onKeyDown={handleThreadKeyDown}
+              onSelect={threadMention.refresh}
+              onBlur={threadMention.close}
             />
             <button className="chat-send-btn" onClick={sendThreadText} disabled={!threadText.trim()} title="Send reply"><RiSendPlaneLine size={19} /></button>
           </div>
@@ -907,6 +1130,11 @@ const TeamChat = ({ team, currentUser, members }) => {
               <EmojiPicker onPick={(e) => { react(menuItem, e); closeMenu(); }} />
             ) : (
               <>
+                {menu.mode === 'main' && String(menuItem.msg.sender_id) === myId && (menuItem.kind === 'text' || menuItem.kind === 'rich') && (
+                  <button role="menuitem" onClick={() => { startEdit(menuItem); closeMenu(); }}>
+                    <RiEditLine size={17} /> Edit
+                  </button>
+                )}
                 {menu.mode === 'main' && !menuItem.kind.startsWith('once') && (
                   <button role="menuitem" onClick={() => { setReplyToId(menuItem.id); setOnceMode(false); closeMenu(); inputRef.current?.focus(); }}>
                     <RiReplyLine size={17} /> Reply

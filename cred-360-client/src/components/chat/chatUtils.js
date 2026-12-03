@@ -11,6 +11,16 @@ export const formatTime = (t) => {
   return d && !isNaN(d) ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
 };
 
+// "3:42 PM", or "12 Nov, 3:42 PM" when it wasn't today.
+export const formatStamp = (t) => {
+  const d = toDate(t);
+  if (!d || isNaN(d)) return '';
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString()
+    ? time
+    : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`;
+};
+
 export const dayKey = (t) => {
   const d = toDate(t);
   return d && !isNaN(d) ? d.toDateString() : 'unknown';

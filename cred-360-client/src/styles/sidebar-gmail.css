@@ -1,0 +1,146 @@
+/* Gmail-style navigation: full-height drawer under the top bar, pill-shaped items, a primary
+   "compose" button, and a collapsed rail that opens over the page on hover. Desktop only. */
+@media (min-width: 769px) {
+  :root { --gm-bar: 64px; --gm-open: 256px; --gm-rail: 72px; }
+
+  html[data-theme] body .sidebar, html[data-theme] body .sidebar.collapsed {
+    top: var(--gm-bar); left: 0; bottom: 0; height: auto;
+    width: var(--gm-open);
+    border: 0; border-right: 1px solid var(--border); border-radius: 0;
+    box-shadow: none; background: var(--bg-secondary);
+    padding: 12px 0 8px; display: flex; flex-direction: column; overflow: hidden auto;
+    transition: width .22s cubic-bezier(.4, 0, .2, 1), background-color .22s ease;
+    z-index: 150;
+  }
+  html[data-theme] body .sidebar.collapsed { width: var(--gm-rail); }
+  html[data-theme] body .sidebar.collapsed:hover { width: var(--gm-open); }
+  /* the whole sidebar (rail, pinned, hover-expanded) uses the accent colour */
+  html[data-theme] body .sidebar, html[data-theme] body .sidebar.collapsed { background: var(--gm-bg); border-right: 0; box-shadow: none; }
+  html[data-theme="light"] { --gm-bg: color-mix(in srgb, var(--clay) 16%, #fff); }
+  html[data-theme="dark"] { --gm-bg: color-mix(in srgb, var(--clay) 26%, var(--bg-primary)); }
+  html[data-theme] body .sidebar .sidebar-nav .sidebar-item { color: var(--text-primary); }
+  html[data-theme] body .sidebar .sidebar-section-label, html[data-theme] body .sidebar .sidebar-user-role { color: var(--text-secondary); }
+  html[data-theme] body .sidebar .sidebar-nav .sidebar-item:hover { background: color-mix(in srgb, var(--clay) 18%, transparent); }
+  html[data-theme] body .sidebar .sidebar-nav .sidebar-item.active { background: var(--clay); color: var(--on-clay, #fff); }
+  html[data-theme] body .sidebar .sidebar-footer { border-top-color: color-mix(in srgb, var(--clay) 30%, transparent); }
+  html[data-theme] body .sidebar .sidebar-logo { display: none; }
+
+  /* menu button in the top bar (Gmail puts it before the logo); shell-nexus.css hides it otherwise */
+  html[data-theme] body .navbar-left > .nav-icon-btn {
+    display: inline-flex !important; order: -1; flex-shrink: 0; margin: 0 4px 0 12px;
+    width: 40px; height: 40px; align-items: center; justify-content: center; border-radius: 50%;
+  }
+
+  /* layout follows the drawer */
+  html[data-theme] body .main-wrapper { margin-left: var(--gm-open); transition: margin-left .22s cubic-bezier(.4, 0, .2, 1); }
+  html[data-theme] body .main-wrapper.sidebar-collapsed { margin-left: var(--gm-rail); }
+  /* z-index above the sidebar (150): the search modal and menus render inside the navbar's stacking
+     context, so without this the sidebar paints over them */
+  html[data-theme] body .navbar, html[data-theme] body .navbar.sidebar-collapsed { left: 0; right: 0; top: 0; z-index: 200; }
+  html[data-theme] body .main-content { margin-top: var(--gm-bar); padding: 16px 24px 28px; }
+
+  /* compose-style primary action */
+  html[data-theme] body .sidebar-compose {
+    display: inline-flex; align-items: center; gap: 14px; align-self: flex-start;
+    margin: 4px 0 14px 12px; height: 44px; padding: 0 18px 0 14px; border-radius: 14px;
+    background: var(--clay); color: var(--on-clay, #fff); font-weight: 600; font-size: 12.5px; white-space: nowrap;
+    text-decoration: none; box-shadow: none;
+    overflow: hidden; max-width: 220px;
+    transition: filter .2s ease, max-width .22s cubic-bezier(.4, 0, .2, 1);
+  }
+  html[data-theme] body .sidebar-compose:hover { filter: brightness(1.08); }
+  html[data-theme] body .sidebar-compose svg { flex-shrink: 0; }
+  html[data-theme] body .sidebar.collapsed:not(:hover) .sidebar-compose { max-width: 50px; }
+  html[data-theme] body .sidebar-compose-label { opacity: 1; transition: opacity .18s ease .05s; }
+  html[data-theme] body .sidebar.collapsed:not(:hover) .sidebar-compose-label { opacity: 0; transition-delay: 0s; }
+
+  /* items: wide pills, flat on the left edge */
+  html[data-theme] body .sidebar-nav { display: flex; flex-direction: column; align-items: stretch; gap: 1px; flex: 1 1 auto; padding: 0; overflow: visible; }
+  html[data-theme] body .sidebar .sidebar-item {
+    position: relative; width: auto; height: 36px; margin: 0 12px 0 0; padding: 0 16px 0 24px;
+    display: flex; align-items: center; justify-content: flex-start; gap: 18px;
+    border: 0; border-radius: 0 20px 20px 0; background: transparent; color: var(--text-secondary);
+    font-size: 12.5px; font-weight: 500; white-space: nowrap;
+    transition: background .15s ease, color .15s ease;
+  }
+  html[data-theme] body .sidebar .sidebar-item::after { display: none; }
+  html[data-theme] body .sidebar .sidebar-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+  html[data-theme] body .sidebar .sidebar-item.active {
+    background: var(--clay-soft); color: var(--clay); font-weight: 700; box-shadow: none; border: 0;
+  }
+  html[data-theme] body .sidebar .sidebar-item .sidebar-item-icon { color: inherit; flex-shrink: 0; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; }
+  html[data-theme] body .sidebar .sidebar-item-label { display: block; opacity: 1; width: auto; overflow: hidden; text-overflow: ellipsis; transition: opacity .18s ease .05s; }
+
+  html[data-theme] body .sidebar-section-label {
+    height: auto; background: none; margin: 14px 0 4px; padding: 0 24px; text-align: left;
+    font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted);
+    white-space: nowrap; opacity: 1; transition: opacity .18s ease .05s;
+  }
+
+  /* collapsed rail: items keep their layout (icons never move), the drawer just clips and labels fade */
+  html[data-theme] body .sidebar.collapsed:not(:hover) .sidebar-item-label,
+  html[data-theme] body .sidebar.collapsed:not(:hover) .sidebar-user-text,
+  html[data-theme] body .sidebar.collapsed:not(:hover) .sidebar-section-label { opacity: 0; transition-delay: 0s; }
+  html[data-theme] body .sidebar.collapsed:not(:hover) .sidebar-item { margin-right: 8px; padding-right: 0; }
+
+  /* account card pinned at the bottom */
+  html[data-theme] body .sidebar-footer {
+    margin: auto 0 0; padding: 10px 12px 4px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  html[data-theme] body .sidebar-user-info { background: none; border: 0; padding: 0; display: flex; align-items: center; gap: 10px; min-width: 0; }
+  html[data-theme] body .sidebar-user-text { min-width: 0; }
+  html[data-theme] body .sidebar-user-name { font-size: 12px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  html[data-theme] body .sidebar-user-role { font-size: 10.5px; color: var(--text-muted); }
+  html[data-theme] body .sidebar-footer { white-space: nowrap; }
+  html[data-theme] body .sidebar .sidebar-user-text { display: block; width: auto; opacity: 1; overflow: hidden; transition: opacity .18s ease .05s; }
+  html[data-theme] body .sidebar.collapsed .sidebar-section-label, html[data-theme] body .sidebar .sidebar-section-label {
+    display: block; width: auto; height: auto; overflow: visible; opacity: 1; margin: 14px 0 4px !important; padding: 0 24px; transform: none; text-align: left; background: none; font-size: 10px;
+  }
+  html[data-theme] body .sidebar.collapsed:not(:hover) .sidebar-section-label { opacity: 0; }
+  html[data-theme] body .sidebar .sidebar-item:hover, html[data-theme] body .sidebar.collapsed .sidebar-item:hover,
+  html[data-theme] body .sidebar .sidebar-item:hover .sidebar-item-icon { transform: none; }
+  html[data-theme] body .sidebar .sidebar-logout { width: 34px; height: 34px; min-width: 34px; flex-shrink: 0; transition: opacity .18s ease .05s; }
+  html[data-theme] body .sidebar.collapsed:not(:hover) .sidebar-logout { opacity: 0; pointer-events: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] body .sidebar, html[data-theme] body .main-wrapper, html[data-theme] body .sidebar-compose { transition: none; }
+}
+@media (max-width: 768px) {
+  .sidebar-compose { display: none; }
+  /* the ⌘K shortcut hint is meaningless on touch and overflows the narrow search pill */
+  html[data-theme] body .navbar-search-pill > span:last-child { display: none; }
+  /* phone/tablet menu drawer: same accent look as the desktop sidebar, and a reachable log out button */
+  html[data-theme="light"] { --gm-bg: color-mix(in srgb, var(--clay) 16%, #fff); }
+  html[data-theme="dark"] { --gm-bg: color-mix(in srgb, var(--clay) 26%, var(--bg-primary)); }
+  html[data-theme] body .sidebar { background: var(--gm-bg); border: 0; border-radius: 0 18px 18px 0; box-shadow: none; }
+  html[data-theme] body .sidebar .sidebar-nav .sidebar-item { color: var(--text-primary); }
+  html[data-theme] body .sidebar .sidebar-nav .sidebar-item.active { background: var(--clay); color: var(--on-clay, #fff); border: 0; box-shadow: none; }
+  html[data-theme] body .sidebar .sidebar-nav .sidebar-item.active .sidebar-item-icon { color: inherit; }
+  html[data-theme] body .sidebar .sidebar-section-label {
+    background: none; border: 0; border-radius: 0; box-shadow: none; padding: 0 16px; margin: 14px 0 4px;
+    font-size: 10px; letter-spacing: .08em; color: var(--text-secondary);
+  }
+  html[data-theme] body .sidebar .sidebar-footer { border-top: 1px solid color-mix(in srgb, var(--clay) 30%, transparent); display: flex; align-items: center; gap: 8px; }
+  html[data-theme] body .sidebar .sidebar-user-info { flex: 1; min-width: 0; background: none; border: 0; }
+  html[data-theme] body .sidebar .sidebar-logout { display: inline-flex !important; align-items: center; justify-content: center; width: 38px; height: 38px; flex-shrink: 0; order: 2; }
+  /* date-range filter (Users / Share Manager / Activity) must never be wider than the screen */
+  .dt-dates { max-width: 100%; flex-wrap: wrap; box-sizing: border-box; }
+  .dt-dates input[type="date"] { min-width: 0; max-width: 100%; }
+  /* phones: plain theme-coloured top bar like desktop (the aurora artwork from shell-nexus.css clashes with the icons) */
+  html[data-theme] body .navbar, html[data-theme] body .navbar.sidebar-collapsed {
+    background-image: none; background-color: var(--bg-primary); border-bottom: 1px solid var(--border);
+  }
+}
+
+/* Thin line between the main menu and the account items (replaces the old section labels) */
+html[data-theme] body .sidebar .sidebar-divider {
+  height: 1px;
+  margin: 8px 12px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+/* Touch scrolling inside the sidebar menu stops at its ends instead of moving the page */
+.sidebar, .sidebar .sidebar-nav { overscroll-behavior: contain; }

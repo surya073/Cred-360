@@ -63,7 +63,7 @@ function upsertExternalUser(catalystApp, rawEmail, sharedByUserId) {
   const zcql  = catalystApp.zcql();
   const table = catalystApp.datastore().table('ExternalUsers');
 
-  zcql.executeZCQLQuery(`SELECT ROWID FROM ExternalUsers WHERE email = '${email}'`)
+  zcql.executeZCQLQuery(`SELECT ROWID FROM ExternalUsers WHERE email = '${escapeLike(email)}'`)
     .catch(() => [])
     .then(async existing => {
       if (existing.length > 0) {
@@ -79,7 +79,7 @@ function upsertExternalUser(catalystApp, rawEmail, sharedByUserId) {
     .catch(e => {
       if (e.message?.toLowerCase().includes('duplicate') ||
           e.message?.toLowerCase().includes('unique')) {
-        zcql.executeZCQLQuery(`SELECT ROWID FROM ExternalUsers WHERE email = '${email}'`)
+        zcql.executeZCQLQuery(`SELECT ROWID FROM ExternalUsers WHERE email = '${escapeLike(email)}'`)
           .then(rows => {
             if (rows.length) {
               const row = rows[0].ExternalUsers || rows[0];
@@ -96,7 +96,7 @@ async function isExternalUserBlocked(catalystApp, rawEmail) {
   const email = (rawEmail || '').trim().toLowerCase();
   if (!email) return false;
   const rows = await catalystApp.zcql().executeZCQLQuery(
-    `SELECT status FROM ExternalUsers WHERE email = '${email}'`
+    `SELECT status FROM ExternalUsers WHERE email = '${escapeLike(email)}'`
   ).catch(() => []);
   if (!rows.length) return false;
   return (rows[0].ExternalUsers || rows[0]).status === 'blocked';
@@ -144,13 +144,50 @@ const displayName = (u) =>
 
 // Notify a list of recipients ({ type: 'user'|'team', id }) about one event. Returns the user ids
 // to alert live; routes pass them back as `notify_to` so the client can relay a content-free ping.
+// Batched: every team is expanded in one query and all rows go out in one bulk insert (per 200),
+// instead of one query + one insert per recipient. Someone named directly gets the "you" wording;
+// someone reached only through a team gets the "team" wording. The actor is never notified.
 async function notify(catalystApp, base, recipients = []) {
-  const ids = new Set();
-  for (const r of recipients) {
-    if (!r || !r.id) continue;
-    (await pushNotification(catalystApp, { ...base, recipient_type: r.type === 'team' ? 'team' : 'user', recipient_id: r.id })).forEach(id => ids.add(id));
+  try {
+    const direct = new Set();
+    const teams = new Set();
+    for (const r of recipients) {
+      if (!r || !r.id) continue;
+      (r.type === 'team' ? teams : direct).add(String(r.id));
+    }
+    const viaTeam = new Set();
+    const teamIds = [...teams].filter(id => /^\d{1,20}$/.test(id));
+    if (teamIds.length) {
+      const rows = await selectAll(catalystApp.zcql(),
+        `SELECT user_id FROM TeamMembers WHERE team_id IN (${teamIds.map(id => `'${id}'`).join(',')}) ORDER BY ROWID`
+      ).catch(() => []);
+      rows.forEach(m => viaTeam.add(String((m.TeamMembers || m).user_id)));
+    }
+    const actor = String(base.actor_id || '');
+    const message = (scope) => JSON.stringify({
+      title: base.title || '', details: base.details || '', actor_id: actor, actor_name: base.actor_name || '',
+      ref_id: String(base.ref_id || ''), ref_name: base.ref_name || '', scope,
+    });
+    const created = now();
+    const rows = [];
+    const seen = new Set();
+    const add = (id, scope) => {
+      if (!id || id === actor || seen.has(id)) return;
+      seen.add(id);
+      rows.push({ user_id: id, type: base.event_type, message: message(scope), is_read: false, created_time: created });
+    };
+    direct.forEach(id => add(id, 'you'));
+    viaTeam.forEach(id => add(id, 'team'));
+    if (!rows.length) return [];
+
+    const table = (catalystApp.__admin || catalystApp).datastore().table('Notification');
+    for (let i = 0; i < rows.length; i += 200) await table.insertRows(rows.slice(i, i + 200));
+    return rows.map(r => r.user_id);
+  } catch (e) {
+    console.log('notify error:', e.message);
+    notify.lastError = e.message;
+    return [];
   }
-  return [...ids];
 }
 
 // ── Short-lived user-directory cache ─────────────────────────────────────────
@@ -175,7 +212,8 @@ function getAllUsersCached(catalystApp) {
 function getProfileImagesCached(catalystApp) {
   if (_imgs && _imgsExp > Date.now()) return Promise.resolve(_imgs);
   if (_imgsP) return _imgsP;
-  _imgsP = catalystApp.zcql().executeZCQLQuery(`SELECT user_id,profile_image FROM Users`)
+  // paged: with more than 300 users the later ones would otherwise lose their pictures
+  _imgsP = selectAll(catalystApp.zcql(), `SELECT user_id,profile_image FROM Users ORDER BY ROWID`)
     .then(rows => {
       const map = {};
       rows.forEach(r => {

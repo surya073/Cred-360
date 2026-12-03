@@ -1,0 +1,95 @@
+/* Sign-in page — follows the app theme (any light/dark palette) and hosts the embedded Catalyst form
+   without a white box: the form's own stylesheet (public/auth-embed-*.css) matches these colours.
+   Specificity is raised (html body …) so it wins over the older login rules in auth/glass/claude-theme. */
+
+html body .login-page {
+  position: relative; min-height: 100vh; overflow: hidden;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 440px); column-gap: 64px; row-gap: 18px;
+  align-content: center; align-items: center;
+  padding: 36px max(24px, calc((100vw - 1120px) / 2)) 28px;
+  background:
+    radial-gradient(ellipse 55% 45% at 12% 0%, color-mix(in srgb, var(--clay, var(--primary)) 20%, transparent), transparent 62%),
+    var(--bg-primary);
+  color: var(--text-primary);
+}
+html body .login-page::before { content: none; }
+
+/* static wave along the bottom */
+html body .login-page::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 190px; pointer-events: none;
+  background: var(--clay, var(--primary)); opacity: .07;
+  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 120' preserveAspectRatio='none'><path d='M0 60 C150 10 300 110 450 60 S750 10 900 60 S1050 110 1200 60 V120 H0 Z'/></svg>") center bottom / 100% 100% no-repeat;
+          mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 120' preserveAspectRatio='none'><path d='M0 60 C150 10 300 110 450 60 S750 10 900 60 S1050 110 1200 60 V120 H0 Z'/></svg>") center bottom / 100% 100% no-repeat;
+}
+
+/* ── hero ── */
+html body .login-hero { position: relative; z-index: 1; max-width: 540px; padding: 0; background: none; border: 0; box-shadow: none; }
+html body .login-hero-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 30px; }
+html body .login-hero-brand span { font-size: 24px; font-weight: 700; letter-spacing: -.4px; color: var(--text-primary); }
+html body .login-hero h2 { margin: 0 0 14px; font-size: 40px; line-height: 1.12; font-weight: 750; letter-spacing: -1px; color: var(--text-primary); }
+html body .login-hero h2 em { font-style: normal; background: none; -webkit-text-fill-color: currentColor; color: var(--clay, var(--primary)); }
+html body .login-hero > p { margin: 0 0 28px; max-width: 470px; font-size: 15px; line-height: 1.65; color: var(--text-secondary); }
+html body .login-features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+html body .login-feature {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 14px 16px; border-radius: 18px;
+  background: var(--bg-secondary); border: 1px solid var(--border);
+}
+html body .login-feature svg { width: 34px; height: 34px; padding: 8px; margin-bottom: 8px; border-radius: 11px; box-sizing: border-box; }
+html body .login-feature:nth-child(1) svg { background: var(--tone-blue-bg);   color: var(--tone-blue); }
+html body .login-feature:nth-child(2) svg { background: var(--tone-green-bg);  color: var(--tone-green); }
+html body .login-feature:nth-child(3) svg { background: var(--tone-violet-bg); color: var(--tone-violet); }
+html body .login-feature:nth-child(4) svg { background: var(--tone-amber-bg);  color: var(--tone-amber); }
+html body .login-feature b { font-size: 13.5px; font-weight: 650; color: var(--text-primary); }
+html body .login-feature small { font-size: 12px; line-height: 1.4; color: var(--text-secondary); }
+
+/* ── card ── */
+html body .login-card {
+  position: relative; z-index: 1; width: 100%; max-width: 440px; justify-self: end; padding: 30px 28px 26px; text-align: center;
+  background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 26px;
+  box-shadow: var(--shadow-lg); backdrop-filter: none; -webkit-backdrop-filter: none;
+  animation: login-fade .4s ease both;
+}
+html body .login-card::before { content: none; }
+@keyframes login-fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+html body .login-logo { width: 54px; height: 54px; margin: 0 auto 12px; filter: none; }
+html body .login-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.3px; color: var(--text-primary); }
+html body .login-sub { margin: 4px 0 16px; font-size: 13px; color: var(--text-secondary); }
+html body .login-badges { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+html body .login-badge {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px; border-radius: 999px; font-size: 11px; font-weight: 600; letter-spacing: 0;
+  color: var(--tone-green); background: var(--tone-green-bg); border: 0;
+}
+html body .login-badge:nth-child(2) { color: var(--tone-blue); background: var(--tone-blue-bg); }
+
+/* embedded Catalyst form: no box of its own — it sits directly on the card */
+html body .login-widget {
+  min-height: 300px; display: block; padding: 4px 0 0; overflow: visible; text-align: left;
+  background: transparent; border: 0; border-radius: 0; box-shadow: none;
+}
+html body .login-widget iframe { display: block; width: 100%; min-height: 300px; border: 0; background: transparent; }
+html body .login-widget.is-reset, html body .login-widget.is-reset iframe { min-height: 180px; }  /* sized by Login.jsx */
+html[data-theme="dark"] body .login-widget iframe { color-scheme: dark; }  /* must match auth-embed-dark.css */
+html[data-theme="light"] body .login-widget iframe { color-scheme: light; } /* must match auth-embed-light.css */
+html body .login-back {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 6px 10px; border: 0; border-radius: 10px;
+  background: transparent; color: var(--clay, var(--primary)); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+html body .login-back:hover { background: var(--bg-tertiary, rgba(127,127,127,.12)); }
+html body .login-error { margin-top: 12px; font-size: 13px; color: var(--tone-red); }
+html body .login-footer { position: relative; z-index: 1; grid-column: 1 / -1; margin: 6px 0 0; text-align: center; font-size: 11.5px; letter-spacing: .6px; color: var(--text-muted, var(--text-secondary)); }
+
+/* ── responsive ── */
+@media (max-width: 960px) {
+  html body .login-page { grid-template-columns: minmax(0, 480px); justify-content: center; row-gap: 22px; padding: 28px 18px 24px; }
+  html body .login-hero { max-width: 480px; }
+  html body .login-hero-brand { margin-bottom: 14px; }
+  html body .login-hero h2 { font-size: 28px; margin-bottom: 10px; }
+  html body .login-hero > p { margin-bottom: 0; font-size: 14px; }
+  html body .login-features { display: none; }
+  html body .login-card { justify-self: stretch; max-width: 480px; }
+}
+@media (max-width: 480px) {
+  html body .login-card { padding: 24px 16px 20px; border-radius: 22px; }
+  html body .login-hero h2 { font-size: 24px; }
+}
+@media (prefers-reduced-motion: reduce) { html body .login-card { animation: none; } }

@@ -6,7 +6,7 @@ import {
 } from 'react-icons/ri';
 import Markdown from './Markdown';
 import { tallyPoll, previewOf } from './chatModel';
-import { API, colorFor, formatFileSize, formatTime, isEmojiOnly } from './chatUtils';
+import { API, colorFor, formatFileSize, formatTime, formatStamp, isEmojiOnly } from './chatUtils';
 
 const FileIcon = ({ type }) => {
   if (type === 'image') return <RiImageLine size={20} />;
@@ -83,8 +83,8 @@ const OnceCard = ({ item, isMe, myId, onReveal }) => {
 
 // ── bubble ───────────────────────────────────────────────────────────────────
 const MessageBubble = memo(({
-  item, isMe, isFirst, isLast, mode = 'main', myId, memberNames, mentionNames, otherCount,
-  byId, threadCount, flash, onOpenImage, onMenu, onReact, onVote, onReveal, onOpenThread, onJump, onRetry,
+  item, isMe, isFirst, isLast, mode = 'main', myId, memberNames, mentionNames, mentionSelf, otherCount,
+  byId, seenAt, online, threadCount, flash, onOpenImage, onMenu, onReact, onVote, onReveal, onOpenThread, onJump, onRetry,
 }) => {
   const msg = item.msg;
   const fileUrl = msg.file_id ? `${API}/api/teams/files/${msg.file_id}` : null;
@@ -97,9 +97,8 @@ const MessageBubble = memo(({
   const readByAll  = otherCount > 0 && readers.length >= otherCount; // blue only once everyone has read it
   const emojiOnly  = (item.kind === 'text' || item.kind === 'rich') && !item.replyId && isEmojiOnly(item.text);
   const senderColor = colorFor(msg.sender_id);
-  const unreadNames = Object.keys(memberNames)
-    .filter(id => id !== String(msg.sender_id) && !readers.includes(id))
-    .map(id => memberNames[id]);
+  const unreadIds = Object.keys(memberNames)
+    .filter(id => id !== String(msg.sender_id) && !readers.includes(id));
 
   // Close the "message info" popover on any outside click or Escape.
   useEffect(() => {
@@ -153,7 +152,7 @@ const MessageBubble = memo(({
     body = (
       <div>
         <img src={fileUrl} alt={msg.file_name} className="chat-image" loading="lazy" onClick={() => onOpenImage(fileUrl, msg.file_name)} />
-        {item.text && <Markdown text={item.text} names={mentionNames} />}
+        {item.text && <Markdown text={item.text} names={mentionNames} self={mentionSelf} />}
       </div>
     );
   } else if (item.kind === 'video') {
@@ -172,7 +171,7 @@ const MessageBubble = memo(({
       </a>
     );
   } else {
-    body = <Markdown text={item.text} names={mentionNames} />;
+    body = <Markdown text={item.text} names={mentionNames} self={mentionSelf} />;
   }
 
   const showAvatar = !isMe && mode === 'main';
@@ -237,6 +236,7 @@ const MessageBubble = memo(({
 
         <div className="chat-meta">
           {item.pinned && <span className="chat-pin-mark" title="Pinned"><RiPushpinFill size={12} /></span>}
+          {item.edited && <span className="chat-edited">Edited</span>}
           <span className="chat-time">{formatTime(msg.created_time)}</span>
           {isMe && item.kind !== 'deleted' && (
             msg._failed ? (
@@ -263,12 +263,27 @@ const MessageBubble = memo(({
         {isMe && showInfo && !msg._tmp && (
           <div className="chat-info-pop" onClick={() => setShowInfo(false)}>
             <div className="chat-info-title">Message info</div>
-            <div className="chat-info-row"><b>Read by</b>
-              <span>{readers.length ? readers.map(id => memberNames[id] || 'Member').join(', ') : '—'}</span>
-            </div>
-            {unreadNames.length > 0 && (
-              <div className="chat-info-row"><b>Not read yet</b><span>{unreadNames.join(', ')}</span></div>
-            )}
+            <div className="chat-info-sent">Sent · {formatStamp(msg.created_time)}</div>
+            <div className="chat-info-sec"><RiCheckDoubleLine size={14} /> Read by {readers.length}</div>
+            {readers.length === 0 && <div className="chat-info-none">No one yet</div>}
+            {readers.map(id => {
+              const at = seenAt ? seenAt(msg, id) : null;
+              return (
+                <div className="chat-info-person" key={id}>
+                  <span className="chat-info-ava" style={{ background: colorFor(id) }}>{(memberNames[id] || 'M').charAt(0).toUpperCase()}{online && online.has(id) && <i />}</span>
+                  <span className="chat-info-name">{memberNames[id] || 'Member'}</span>
+                  <span className="chat-info-time">{at ? formatStamp(at) : '—'}</span>
+                </div>
+              );
+            })}
+            {unreadIds.length > 0 && <div className="chat-info-sec dim"><RiCheckLine size={14} /> Delivered · not read yet</div>}
+            {unreadIds.map(id => (
+              <div className="chat-info-person dim" key={id}>
+                <span className="chat-info-ava" style={{ background: colorFor(id) }}>{(memberNames[id] || 'M').charAt(0).toUpperCase()}{online && online.has(id) && <i />}</span>
+                <span className="chat-info-name">{memberNames[id] || 'Member'}</span>
+                <span className="chat-info-time">{online && online.has(id) ? 'online' : ''}</span>
+              </div>
+            ))}
           </div>
         )}
       </div>

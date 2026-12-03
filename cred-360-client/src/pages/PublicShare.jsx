@@ -214,7 +214,7 @@ const PublicShare = () => {
             <input
               className="form-input"
               type="password"
-              placeholder="Enter passphrase from email"
+              placeholder="Passphrase from the person who shared this"
               value={passphrase}
               onChange={e => { setPassphrase(e.target.value); setError(''); }}
               onKeyDown={e => e.key === 'Enter' && handleVerify()}

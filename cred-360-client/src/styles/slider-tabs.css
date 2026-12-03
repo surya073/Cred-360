@@ -1,0 +1,50 @@
+/* Unified tab / segmented controls with a sliding thumb (see utils/slidingTabs.js). Loaded last. */
+html .st {
+  position: relative; isolation: isolate;
+  display: flex; gap: 2px; padding: 4px;
+  background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 12px;
+}
+html .pw-tabs.st, html .log-tabs.st, html .eu-filter-tabs.st, html .nx-pills.st, html .theme-toggle-row.st { width: fit-content; max-width: 100%; }
+html .share-type-tabs.st { width: 100%; }
+html .settings-sidebar.st { gap: 2px; }
+html .pw-tabs.st, html .log-tabs.st, html .nx-pills.st { margin-bottom: 16px; }
+html .log-tabs.st { overflow-x: auto; }
+
+/* the thumb */
+html .st::before {
+  content: ''; position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none;
+  width: var(--st-w, 0); height: var(--st-h, 0);
+  transform: translate(var(--st-x, 0), var(--st-y, 0));
+  border-radius: 9px; background: var(--clay);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--clay) 38%, transparent);
+  opacity: 0;
+  transition: transform .38s cubic-bezier(.3, 1.25, .5, 1), width .3s ease, height .3s ease, opacity .2s ease;
+}
+html .st.st-has::before { opacity: 1; }
+html .st.st-still::before { transition: none; }
+
+/* options sit above the thumb and never paint their own active state */
+html .st > * {
+  position: relative; z-index: 1;
+  background: transparent !important; border: 0 !important; box-shadow: none !important;
+  border-radius: 9px !important; color: var(--text-secondary);
+  transition: color .25s ease;
+}
+html .st > *:hover { color: var(--text-primary); background: transparent !important; }
+html .st > .active, html .st > .on, html .st > .active:hover, html .st > .on:hover {
+  color: var(--on-clay, #fff) !important; font-weight: 600;
+}
+html .st > .active svg, html .st > .on svg { color: inherit; }
+html .pw-tabs.st .pw-tab:not(.active) .pw-tab-count { background: var(--bg-primary); }
+html .pw-tabs.st .pw-tab.active .pw-tab-count { background: rgba(255, 255, 255, 0.22); color: inherit; }
+
+/* theme picker (Light / Dark): compact segments instead of big bordered cards */
+html .theme-toggle-row.st { gap: 2px; }
+html .theme-toggle-row.st .theme-option { flex-direction: row; max-width: none; padding: 9px 20px; gap: 8px; font-size: 13.5px; }
+
+/* settings side menu: vertical thumb */
+html .settings-sidebar.st .settings-tab { padding: 10px 14px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html .st::before { transition: none; }
+}

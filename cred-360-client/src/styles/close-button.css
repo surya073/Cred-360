@@ -1,0 +1,25 @@
+/* One close button for every modal, drawer and popup panel (components/CloseButton.jsx).
+   The look itself (34px dashed circle, spin on hover) is defined in claude-theme.css; this file,
+   loaded last, only makes sure nothing nudges it out of size or out of line. */
+
+.modal-close {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 34px; height: 34px; min-width: 34px; min-height: 34px;
+  margin: 0;
+}
+.modal-close svg { display: block; flex-shrink: 0; }
+.modal-close:disabled { opacity: .45; cursor: not-allowed; animation: none; }
+
+/* Headers that hold a close button: keep it vertically centred on the title row */
+.modal-header, .eu-modal-header, .offcanvas-header, .chat-modal-head, .chat-thread-head,
+.gs-modal-input-row, .notif-header-actions {
+  align-items: center;
+}
+.modal-header, .eu-modal-header, .offcanvas-header, .chat-modal-head, .chat-thread-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.modal-header > :first-child, .eu-modal-header > :first-child,
+.offcanvas-header > :first-child, .chat-thread-head > :first-child { min-width: 0; }

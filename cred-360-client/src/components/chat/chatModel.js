@@ -31,6 +31,8 @@ export function buildChatState(messages, myId) {
   const votes     = new Map();   // target -> Map(userId -> { i:number[], name })
   const pinSeq    = new Map();   // target -> order of the pin event
   const viewed    = new Map();   // target -> Map(userId -> name)
+  const edits     = new Map();    // target -> { x, uid, at }  (latest edit wins)
+  const seenBy    = new Map();    // userId -> [{ ts, at }]  "I have read up to ts, at time `at`"
   const deletedMe = new Set();
   const deletedAll = new Set();
   let seq = 0;
@@ -60,6 +62,12 @@ export function buildChatState(messages, myId) {
       }
       case 'pin':   pinSeq.set(t, ++seq); break;
       case 'unpin': pinSeq.delete(t); break;
+      case 'edit':   if (typeof ev.x === 'string') edits.set(t, { x: ev.x, uid, at: m.created_time }); break;
+      case 'seen': {
+        if (!seenBy.has(uid)) seenBy.set(uid, []);
+        seenBy.get(uid).push({ ts: String(ev.ts || ''), at: m.created_time });
+        break;
+      }
       case 'viewed': mapFor(viewed, t).set(String(ev.u || uid), name); break;
       case 'delme':  if (uid === myId) deletedMe.add(t); break;
       case 'del':    deletedAll.add(t); break;
@@ -90,8 +98,15 @@ export function buildChatState(messages, myId) {
       text = m.message || ''; // caption
     }
 
+    // Sender-only edit of a plain / reply / thread message.
+    const ed = edits.get(id);
+    let edited = false;
+    if (ed && String(ed.uid) === String(m.sender_id) && (kind === 'text' || kind === 'rich')) {
+      text = ed.x; edited = true;
+    }
+
     const item = {
-      msg: m, id, kind, text, meta,
+      msg: m, id, kind, text, meta, edited,
       replyId: meta?.r ? String(meta.r) : null,
       threadOf: meta?.th ? String(meta.th) : null,
       reactions: reactions.get(id) || null,
@@ -121,7 +136,16 @@ export function buildChatState(messages, myId) {
     .sort((a, b) => b[1] - a[1])
     .map(([id]) => id);
 
-  return { items, threads, byId, pinned };
+  // When did `uid` first read message `m`? (null if unknown, e.g. read before receipts were timed)
+  const seenAt = (m, uid) => {
+    const list = seenBy.get(String(uid));
+    if (!list) return null;
+    const c = String(m.created_time || '');
+    const hit = list.find(e => e.ts >= c);
+    return hit ? hit.at : null;
+  };
+
+  return { items, threads, byId, pinned, seenAt };
 }
 
 // Markdown → plain text, for one-line previews (quotes, pinned bar, delete dialog).

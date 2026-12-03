@@ -6,7 +6,10 @@ import { RiGlobalLine, RiEditLine, RiDeleteBinLine, RiShieldLine,
          RiStarFill, RiStarLine } from 'react-icons/ri';
 import { useNavbar } from '../context/NavbarContext';
 import Toast, { useToast } from '../components/Toast';
+import ViewToggle, { useViewMode } from '../components/ViewToggle';
 import '../styles/external-users.css';
+import CloseButton from '../components/CloseButton';
+import { Num, Skel, SkelCards } from '../components/Skeleton';
 
 const API = '/server/cred_360_extras_function/api';
 const PAGE_SIZE = 10;
@@ -29,6 +32,7 @@ export default function ExternalUsers() {
   const { setRecordCount, setFilterCount } = useNavbar();
 
   const [users, setUsers]         = useState([]);
+  const [euView, setEuView]       = useViewMode('external-users', 'row'); // 'row' table or 'grid' cards
   const [loading, setLoading]     = useState(true);
   const [search, setSearch]       = useState('');
   const [filterStatus, setFilter] = useState('all');
@@ -50,7 +54,9 @@ export default function ExternalUsers() {
 const fetchUsers = useCallback(async () => {
   setLoading(true);
   try {
-    const url  = isAdmin && orgView
+    // orgView can only be true for admins (reset below) and the server re-checks it,
+    // so isAdmin stays out of the deps: it is set BY this fetch and would refire it.
+    const url  = orgView
       ? `${API}/external-users?view=org`
       : `${API}/external-users`;
     const res  = await fetch(url, {
@@ -64,7 +70,7 @@ const fetchUsers = useCallback(async () => {
     }
   } catch { showToast('Failed to load external users', 'error'); }
   finally  { setLoading(false); }
-}, [isAdmin, orgView]);
+}, [orgView]); // eslint-disable-line react-hooks/exhaustive-deps
 
 
 async function openDetail(u) {
@@ -98,7 +104,7 @@ async function openDetail(u) {
     } catch (e) { showToast(e.message || 'Favorite update failed', 'error'); }
   }
 
-  useEffect(() => { fetchUsers(); }, [fetchUsers , orgView]);
+  useEffect(() => { fetchUsers(); }, [fetchUsers]);
 
   useEffect(() => {
   if (!isAdmin) setOrgView(false);
@@ -254,28 +260,28 @@ async function openDetail(u) {
         <div className="eu-stat-card">
           <RiGlobalLine size={20} className="eu-stat-icon eu-icon-blue" />
           <div>
-            <div className="eu-stat-value">{stats.total}</div>
+            <div className="eu-stat-value"><Num loading={loading}>{stats.total}</Num></div>
             <div className="eu-stat-label">Total External Users</div>
           </div>
         </div>
         <div className="eu-stat-card">
           <RiCheckLine size={20} className="eu-stat-icon eu-icon-green" />
           <div>
-            <div className="eu-stat-value">{stats.active}</div>
+            <div className="eu-stat-value"><Num loading={loading}>{stats.active}</Num></div>
             <div className="eu-stat-label">Active</div>
           </div>
         </div>
         <div className="eu-stat-card">
           <RiShieldLine size={20} className="eu-stat-icon eu-icon-red" />
           <div>
-            <div className="eu-stat-value">{stats.blocked}</div>
+            <div className="eu-stat-value"><Num loading={loading}>{stats.blocked}</Num></div>
             <div className="eu-stat-label">Blocked</div>
           </div>
         </div>
         <div className="eu-stat-card">
           <RiBuilding2Line size={20} className="eu-stat-icon eu-icon-purple" />
           <div>
-            <div className="eu-stat-value">{stats.domains}</div>
+            <div className="eu-stat-value"><Num loading={loading}>{stats.domains}</Num></div>
             <div className="eu-stat-label">Unique Domains</div>
           </div>
         </div>
@@ -304,6 +310,7 @@ async function openDetail(u) {
             </button>
           ))}
         </div>
+        <ViewToggle value={euView} onChange={setEuView} />
         <button className="eu-refresh-btn" onClick={fetchUsers} title="Refresh">
           <RiRefreshLine size={16} />
         </button>
@@ -325,10 +332,20 @@ async function openDetail(u) {
       {/* ── Table ── */}
       <div className="eu-table-wrap">
         {loading ? (
-          <div className="eu-empty">
-            <div className="eu-spinner" />
-            <p>Loading external users…</p>
-          </div>
+          euView === 'grid' ? <SkelCards count={4} /> : (
+            <div className="skel-rows" aria-busy="true" aria-label="Loading external users">
+              {[0, 1, 2, 3, 4].map(i => (
+                <div className="skel-rows-item" key={i}>
+                  <Skel w={34} h={34} r="50%" />
+                  <Skel w="22%" h={12} />
+                  <Skel w="16%" h={12} />
+                  <Skel w="14%" h={12} />
+                  <Skel w="10%" h={20} r={10} />
+                  <Skel w="12%" h={12} style={{ marginLeft: 'auto' }} />
+                </div>
+              ))}
+            </div>
+          )
         ) : visible.length === 0 ? (
           <div className="eu-empty">
             <RiGlobalLine size={40} className="eu-empty-icon" />
@@ -338,6 +355,69 @@ async function openDetail(u) {
           </div>
         ) : (
           <>
+            {euView === 'grid' ? (
+              <div className="vc-grid">
+                {paginated.map(u => (
+                  <div key={u.ROWID} className="vc-card" style={{ cursor: 'pointer' }} onClick={() => openDetail(u)}>
+                    <div className="vc-head">
+                      <div className="eu-avatar">{(u.name || u.email || '?')[0].toUpperCase()}</div>
+                      <div className="vc-title">
+                        <div className="vc-name">
+                          {u.name || <span className="eu-unnamed">—</span>}
+                          {u.is_favorite && <RiStarFill size={12} className="eu-icon-gold" style={{ marginLeft: 5, verticalAlign: 'middle' }} />}
+                        </div>
+                        <div className="vc-sub vc-ellipsis" title={u.email}>
+                          <RiMailLine size={11} style={{ marginRight: 4, verticalAlign: 'middle' }} />{u.email}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="vc-body">
+                      <div className="vc-row"><span className="vc-label">Status</span><span className="vc-val">
+                      {u.can_edit ? (
+                        <button
+                          className={`eu-status-badge eu-status-${u.status}`}
+                          onClick={e => { e.stopPropagation(); quickToggleStatus(u); }}
+                          title={u.status === 'active' ? 'Click to block' : 'Click to unblock'}
+                        >
+                          {u.status === 'blocked' ? <RiShieldLine size={11} /> : <RiCheckLine size={11} />}
+                          {STATUS_LABELS[u.status] || u.status}
+                        </button>
+                      ) : (
+                        <span className={`eu-status-badge eu-status-${u.status}`}>
+                          {u.status === 'blocked' ? <RiShieldLine size={11} /> : <RiCheckLine size={11} />}
+                          {STATUS_LABELS[u.status] || u.status}
+                        </span>
+                      )}
+                      </span></div>
+                      <div className="vc-row"><span className="vc-label">Domain</span><span className="vc-val"><span className="eu-domain-pill">{u.domain || '—'}</span></span></div>
+                      <div className="vc-row"><span className="vc-label">Company</span><span className="vc-val">{u.company || '—'}</span></div>
+                      {isAdmin && (
+                        <div className="vc-row">
+                          <span className="vc-label">Shared by</span>
+                          <span className="vc-val">{(u.shared_by || []).map(x => x.name).join(', ') || '—'}</span>
+                        </div>
+                      )}
+                      <div className="vc-row"><span className="vc-label">Shares</span><span className="vc-val"><span className="eu-share-count">{u.share_count || 0}</span></span></div>
+                      <div className="vc-row">
+                        <span className="vc-label">Last shared</span>
+                        <span className="vc-val"><RiTimeLine size={12} />{timeAgo(u.last_shared_time)}</span>
+                      </div>
+                    </div>
+                    <div className="vc-foot" onClick={e => e.stopPropagation()}>
+                      <button className="eu-action-btn" onClick={e => toggleFavorite(u, e)} title={u.is_favorite ? 'Unfavorite' : 'Favorite'}>
+                        {u.is_favorite ? <RiStarFill size={15} className="eu-icon-gold" /> : <RiStarLine size={15} />}
+                      </button>
+                      {u.can_edit && (
+                        <>
+                          <button className="eu-action-btn" onClick={e => { e.stopPropagation(); setEdit({ ...u }); }} title="Edit"><RiEditLine size={15} /></button>
+                          <button className="eu-action-btn eu-action-danger" onClick={e => { e.stopPropagation(); setDelete(u); }} title="Delete"><RiDeleteBinLine size={15} /></button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
             <table className="eu-table">
               <thead>
                 <tr>
@@ -422,6 +502,7 @@ async function openDetail(u) {
                 ))}
               </tbody>
             </table>
+            )}
 
             {/* ── Pagination ── */}
             {totalPages > 1 && (
@@ -466,7 +547,7 @@ async function openDetail(u) {
           <div className="eu-modal" onClick={e => e.stopPropagation()}>
             <div className="eu-modal-header">
               <h3 className="eu-modal-title">Edit External User</h3>
-              <button className="eu-modal-close" onClick={() => setEdit(null)}>×</button>
+              <CloseButton onClick={() => setEdit(null)} />
             </div>
             <div className="eu-modal-body">
               <div className="eu-field">
@@ -514,7 +595,7 @@ async function openDetail(u) {
           <div className="eu-modal eu-modal-sm" onClick={e => e.stopPropagation()}>
             <div className="eu-modal-header">
               <h3 className="eu-modal-title">Remove External User</h3>
-              <button className="eu-modal-close" onClick={() => setDelete(null)}>×</button>
+              <CloseButton onClick={() => setDelete(null)} />
             </div>
             <div className="eu-modal-body">
               <p className="eu-confirm-text">
@@ -538,7 +619,7 @@ async function openDetail(u) {
           <div className="eu-modal" onClick={e => e.stopPropagation()}>
             <div className="eu-modal-header">
               <h3 className="eu-modal-title">Add External User</h3>
-              <button className="eu-modal-close" onClick={() => setAddOpen(false)}>×</button>
+              <CloseButton onClick={() => setAddOpen(false)} />
             </div>
             <div className="eu-modal-body">
               <div className="eu-field">
@@ -597,7 +678,7 @@ async function openDetail(u) {
                   title={detailUser.is_favorite ? 'Unfavorite' : 'Favorite'}>
                   {detailUser.is_favorite ? <RiStarFill size={18} className="eu-icon-gold" /> : <RiStarLine size={18} />}
                 </button>
-                <button className="eu-modal-close" onClick={() => setDetailUser(null)}>×</button>
+                <CloseButton onClick={() => setDetailUser(null)} />
               </div>
             </div>
 

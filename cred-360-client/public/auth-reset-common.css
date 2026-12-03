@@ -1,0 +1,100 @@
+/* keyShare — embedded Catalyst "Forgot password" flow, shared rules.
+   Imported by auth-reset-dark.css / auth-reset-light.css (which set the colour variables and pull in Catalyst's
+   own embedded_password_reset.css first). Loaded via forgot_password_css_url in src/pages/Login.jsx. */
+
+html, body { background: transparent !important; color: var(--t); }
+body { font-family: Inter, "Segoe UI", Roboto, system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+::placeholder { color: var(--m) !important; opacity: 1; }
+.bg_one, .titlename, .service_name { display: none !important; }
+
+/* card: fill the iframe, no white box, no fixed min-height (that caused the inner scrollbar) */
+.recovery_container, .recovery_box {
+  width: 100% !important; min-height: 0 !important; margin: 0 !important;
+  background: transparent !important; box-shadow: none !important; border: 0 !important;
+  overflow: visible !important; float: none !important; display: block !important;
+}
+.recovery_box { padding: 4px 2px 0 !important; box-sizing: border-box; }
+.blur { background: var(--card) !important; opacity: .85 !important; }
+.loader { border-color: var(--a) !important; border-bottom-color: transparent !important; }
+.box_head_load, .box_define_load { background-color: var(--t) !important; }
+
+/* headings + copy */
+.info_head { padding-top: 0 !important; margin-bottom: 20px !important; font-size: 18px; line-height: 1.4; overflow: visible !important; }
+.info_head #headtitle, #headtitle { font-size: 18px; font-weight: 650; letter-spacing: -.2px; color: var(--t); }
+.head_info, .error_content .error_desc { color: var(--m) !important; font-size: 13.5px !important; line-height: 1.55 !important; }
+.error_content .error_header { color: var(--t); font-size: 17px; }
+.text16, .pass_policy, .push_resend { color: var(--m) !important; font-size: 13.5px; }
+.fieldcontainer { margin-bottom: 16px !important; }
+
+/* fields */
+.textbox_div { margin-bottom: 22px !important; }
+.textbox, .otp_container, #captcha {
+  height: 46px; box-sizing: border-box; padding: 0 14px !important; text-indent: 0 !important;
+  font-size: 14px; color: var(--t) !important;
+  background: var(--field) !important; border: 1px solid var(--line) !important; border-radius: 12px !important;
+  transition: border-color .15s ease, box-shadow .15s ease, background .15s ease;
+}
+.textbox:focus, .textbox:valid:focus, .otp_container:focus-within, #captcha:focus {
+  background: var(--field-f) !important; border: 1px solid var(--a) !important; box-shadow: 0 0 0 3px var(--ring) !important;
+}
+.textbox:valid { border: 1px solid var(--line) !important; }
+.customOtp { color: var(--t) !important; background: transparent !important; }
+.otp_container::after, .mini_txtbox:after { color: var(--m) !important; }
+.errorborder, .textbox.errorborder { border: 1px solid var(--err) !important; box-shadow: none !important; }
+.textbox:-webkit-autofill, .textbox:-webkit-autofill:hover, .textbox:-webkit-autofill:focus, .textbox:-webkit-autofill:active {
+  -webkit-text-fill-color: var(--t) !important; caret-color: var(--t);
+  -webkit-box-shadow: 0 0 0 1000px var(--field) inset !important; background-color: var(--field) !important;
+}
+.show_hide_password { color: var(--m) !important; }
+.fielderror, .errorlabel, .field_error { color: var(--err) !important; font-size: 12.5px; }
+#captcha_container { border-color: var(--line) !important; border-radius: 12px; width: 100% !important; }
+#captcha_img { border-radius: 8px; }
+.reloadcaptcha { background-color: var(--field) !important; color: var(--m) !important; }
+
+/* buttons */
+.btn { text-transform: none !important; letter-spacing: 0 !important; }
+.btn.blue, #nextbtn {
+  height: 46px; border-radius: 12px !important; font-size: 14px; font-weight: 650;
+  background: var(--a) !important; color: var(--on) !important; box-shadow: 0 8px 22px var(--ring) !important;
+  transition: filter .15s ease, transform .15s ease, box-shadow .15s ease;
+}
+.btn.blue:hover:not(:disabled), #nextbtn:hover:not(:disabled) { filter: brightness(1.07); transform: translateY(-1px); }
+.btn.blue:disabled, #nextbtn:disabled { opacity: .5; cursor: not-allowed; box-shadow: none !important; }
+.btn.grey { background: var(--field) !important; color: var(--t) !important; border: 1px solid var(--line) !important; border-radius: 12px !important; }
+
+/* links, "Change" user pill, back arrow */
+.bluetext_action, .bottom_option, .change_user, .fielderror a, .tryanother, .extra_options { color: var(--link) !important; font-weight: 600; }
+.bluetext_action:hover, .bottom_option:hover, .change_user:hover { text-decoration: underline; }
+.user_info { border: 1px solid var(--line) !important; background: var(--field); border-radius: 12px !important; }
+.menutext { color: var(--t); font-size: 14px !important; }
+.backoption { color: var(--m) !important; }
+.backoption:hover { background: var(--field) !important; }
+
+/* recovery option rows, device picker */
+#select_reocvery_mobile .fieldcontainer, #other_options_div .fieldcontainer, #select_reocvery_email .fieldcontainer { margin: 0 0 24px !important; }
+.optionstry { padding: 16px 14px !important; border-radius: 12px; }
+.optionstry:hover, .toggle_active { background-color: var(--field) !important; }
+.option_title_try { color: var(--t) !important; }
+.option_description { color: var(--m) !important; }
+.img_option, .select_icon { color: var(--a) !important; }
+.devices { background: transparent !important; }
+.select2-container--device_select { border-color: var(--line) !important; border-radius: 12px !important; }
+.select2-selection, .select2-container--open, #select2-combobox-results { background: var(--field) !important; color: var(--t); }
+.select2-results__option--highlighted { background: var(--field-f) !important; }
+.device_title { color: var(--m) !important; }
+
+/* terminate-sessions step */
+#terminate_session_form .checkbox { background: var(--field) !important; border-color: var(--line) !important; }
+#terminate_session_form .checkbox_check:checked ~ .checkbox { background: var(--a) !important; border-color: var(--a) !important; }
+#terminate_session_form .checkbox_label, .session_terminate_desc, .oneAuthLable { color: var(--t); }
+.session_terminate_desc { color: var(--m) !important; }
+#terminate_session_form .showOneAuthLable, .oneAuthLable { border-color: var(--line) !important; }
+
+/* success / toast */
+.verify_success { color: var(--t); }
+.Alert, .Errormsg { background: var(--toast) !important; color: #fff; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+
+@media only screen and (max-width: 600px) {
+  .recovery_box { padding: 4px 2px 0 !important; }
+  .textbox, .otp_container { border: 1px solid var(--line) !important; border-radius: 12px !important; background: var(--field) !important; }
+}

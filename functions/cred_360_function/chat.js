@@ -13,30 +13,12 @@
 //  - Read receipts are written in one bulk update and only for rows that need it.
 
 const fs      = require('fs');
-const crypto  = require('crypto');
 const catalyst = require('zcatalyst-sdk-node');
-const { getCurrentUser, now, isAdmin } = require('shared-utils/helpers');
-const { CHAT_FOLDER_ID: CONFIG_FOLDER_ID } = require('./chat-config');
+const { getCurrentUser, now, isAdmin, getAllUsersCached, displayName, notify, selectAll } = require('shared-utils/helpers');
+const storage = require('./storage');
 const streams = require('./streams');
 
-// Attachment folder: an explicit id (env CHAT_FOLDER_ID or chat-config.js) wins; otherwise a
-// File Store folder with this name is found — or created once — and the id is cached per instance.
-const FOLDER_NAME = process.env.CHAT_FOLDER_NAME || 'team_chat_attachments';
-let folderIdPromise = null;
-const resolveChatFolderId = (catalystApp) => {
-  const explicit = process.env.CHAT_FOLDER_ID || CONFIG_FOLDER_ID;
-  if (explicit) return Promise.resolve(String(explicit));
-  if (!folderIdPromise) {
-    folderIdPromise = (async () => {
-      const fs_ = catalystApp.filestore();
-      const idOf = (f) => String((f && (f._folderDetails || f)).id);
-      const nameOf = (f) => (f && (f._folderDetails || f)).folder_name;
-      const existing = (await fs_.getAllFolders()).find(f => nameOf(f) === FOLDER_NAME);
-      return idOf(existing || await fs_.createFolder(FOLDER_NAME));
-    })().catch((e) => { folderIdPromise = null; throw e; }); // retry next request on failure
-  }
-  return folderIdPromise;
-};
+// Attachments are stored in Stratus (storage.js, area `chat`) with the admin scope.
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT     = 100;
@@ -44,9 +26,16 @@ const MAX_TEXT      = 4000;
 const MAX_FILE      = 10 * 1024 * 1024;
 const MAX_ONCE_IMAGE = 5 * 1024 * 1024; // view-once images travel as base64 in one JSON response
 const TAIL_SIZE     = 20;
-const MEMBER_TTL_MS = 30 * 1000;
+const MEMBER_TTL_MS = 10 * 1000; // a removed member loses access within this window
 
 const ID_RE = /^\d{1,20}$/;
+// Conversation ids: a team ROWID, or a one-to-one key "dm-<lower user id>-<higher user id>".
+const DM_RE = /^dm-(\d{1,20})-(\d{1,20})$/;
+const CONV_RE = /^(\d{1,20}|dm-\d{1,20}-\d{1,20})$/;
+const dmKey = (a, b) => {
+  const [x, y] = [String(a), String(b)].sort((p, q) => (p.length - q.length) || (p < q ? -1 : p > q ? 1 : 0));
+  return `dm-${x}-${y}`;
+};
 const TIME_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 const unwrap = (r) => r.TeamMessages || r;
 
@@ -99,33 +88,67 @@ const extOf = (name) => {
 };
 
 // ── membership (cached) ───────────────────────────────────────────────────────
-const memberCache = new Map(); // `${team}:${user}` -> { ok, exp }
+// Message visibility follows membership history. A member sees only messages created at or after
+// their TeamMembers.joined_time. Removing a member deletes the row (access ends), and re-adding
+// creates a new row with a new joined_time, so earlier history is NOT restored. Rows created before
+// joined_time existed have no value and keep the full history they already had. Admins who are
+// not members keep read-only oversight of every team with no boundary. Enforced in every query
+// below, never only in the UI.
+const memberCache = new Map(); // `${team}:${user}` -> { ok, since, exp }
 
-async function canAccessTeam(catalystApp, user, teamId) {
-  if (isAdmin(user)) return true;
+async function teamAccess(catalystApp, user, teamId) {
+  const dm = DM_RE.exec(String(teamId));
+  if (dm) {
+    const me = String(user.user_id);
+    const [, a, b] = dm;
+    // Canonical key only, never yourself, and the other person must be a real user.
+    if (a === b || (me !== a && me !== b) || dmKey(a, b) !== String(teamId)) return { ok: false, since: null };
+    const peer = me === a ? b : a;
+    const users = await getAllUsersCached(catalystApp).catch(() => []);
+    return { ok: users.some(u => String(u.user_id) === peer), since: null, peer };
+  }
   const key = `${teamId}:${user.user_id}`;
   const hit = memberCache.get(key);
-  if (hit && hit.exp > Date.now()) return hit.ok;
+  if (hit && hit.exp > Date.now()) return hit;
 
+  // A failed lookup is answered (as "no access", except for Admins) but never cached, so a brief
+  // Data Store error doesn't lock real members out for the whole cache window.
+  let failed = false;
   const rows = await catalystApp.zcql().executeZCQLQuery(
-    `SELECT ROWID FROM TeamMembers WHERE team_id = '${teamId}' AND user_id = '${user.user_id}' LIMIT 1`
-  ).catch(() => []);
-  const ok = rows.length > 0;
+    `SELECT ROWID, joined_time FROM TeamMembers WHERE team_id = '${teamId}' AND user_id = '${user.user_id}' ORDER BY joined_time DESC LIMIT 1`
+  ).catch(() => { failed = true; return []; });
+  let access;
+  if (rows.length) {
+    const joined = String((rows[0].TeamMembers || rows[0]).joined_time || '');
+    access = { ok: true, since: TIME_RE.test(joined) ? joined : null };
+  } else {
+    access = { ok: isAdmin(user), since: null };
+  }
 
+  if (failed) return access;
   if (memberCache.size > 5000) memberCache.clear();
-  memberCache.set(key, { ok, exp: Date.now() + MEMBER_TTL_MS });
-  return ok;
+  memberCache.set(key, { ...access, exp: Date.now() + MEMBER_TTL_MS });
+  return access;
 }
+
+
+// " AND created_time <= '<before>'" for an older-page request, or ''.
+const cursor2 = (beforeTime) => (beforeTime ? ` AND created_time <= '${beforeTime}'` : '');
+
+// " AND created_time >= '<since>'" for this request's viewer, or '' when they have no boundary.
+const sinceClause = (req) => (req.chatSince ? ` AND created_time >= '${req.chatSince}'` : '');
 
 // Resolve user + team access in one place. Sends the error response itself and returns null.
 async function authorize(req, res, catalystApp, teamId) {
   const user = await getCurrentUser(req, catalystApp);
   if (!user) { res.status(401).json({ success: false, error: 'Not authenticated' }); return null; }
-  if (!ID_RE.test(String(teamId))) { res.status(400).json({ success: false, error: 'Invalid team' }); return null; }
-  if (!(await canAccessTeam(catalystApp, user, teamId))) {
-    res.status(403).json({ success: false, error: 'Not a member of this team' });
+  if (!CONV_RE.test(String(teamId))) { res.status(400).json({ success: false, error: 'Invalid conversation' }); return null; }
+  const access = await teamAccess(catalystApp, user, teamId);
+  if (!access.ok) {
+    res.status(403).json({ success: false, error: DM_RE.test(String(teamId)) ? 'You are not part of this conversation' : 'Not a member of this team' });
     return null;
   }
+  req.chatSince = access.since;
   return user;
 }
 
@@ -158,11 +181,55 @@ const fileApp = (req) => catalyst.initialize(req, { scope: 'admin' });
 
 const senderName = (u) => `${u.first_name || ''} ${u.last_name || ''}`.trim() || u.email_id || 'User';
 
-async function getTarget(catalystApp, teamId, mid) {
+// @mentions in team chats. The client sends the ids it resolved from "@Name" (`mentions`) and/or
+// `mention_all` for @all / @everyone; the server only notifies people who are members of this team
+// right now, never the sender, and never in direct messages. Returns the user ids to alert live.
+// view-once reveals in progress on this instance (`${messageId}:${userId}`), so a double click or a
+// retried request can't race itself
+const revealLocks = new Set();
+
+const MAX_MENTIONS = 50;
+async function notifyMentions(req, teamId, user, text, body) {
+  if (DM_RE.test(teamId)) return [];
+  const all = body?.mention_all === true;
+  const ids = Array.isArray(body?.mentions)
+    ? [...new Set(body.mentions.map(String).filter(id => ID_RE.test(id)))].slice(0, MAX_MENTIONS)
+    : [];
+  if (!all && !ids.length) return [];
+
+  const admin = catalyst.initialize(req, { scope: 'admin' }); // notifications are system writes
+  const zcql = admin.zcql();
+  const rows = await zcql.executeZCQLQuery(`SELECT user_id FROM TeamMembers WHERE team_id = '${teamId}'`).catch(() => []);
+  const members = new Set(rows.map(r => String((r.TeamMembers || r).user_id)));
+  const me = String(user.user_id);
+  if (!members.has(me) && !isAdmin(user)) return [];
+  const targets = all ? [] : ids.filter(id => members.has(id) && id !== me);
+  if (!all && !targets.length) return [];
+
+  const teamRows = await zcql.executeZCQLQuery(`SELECT name FROM Teams WHERE ROWID = ${teamId}`).catch(() => []);
+  const teamName = teamRows[0] ? ((teamRows[0].Teams || teamRows[0]).name || 'your team') : 'your team';
+  const actor = senderName(user);
+  const preview = text.length > 140 ? `${text.slice(0, 137)}…` : text;
+  const base = {
+    event_type: all ? 'chat_mention_all' : 'chat_mention',
+    ref_id: String(teamId), ref_name: teamName, actor_id: me, actor_name: actor,
+    title: all ? `${actor} mentioned everyone in ${teamName}` : `${actor} mentioned you in ${teamName}`,
+    details: preview,
+  };
+  // The member list is already loaded, so @all reuses it instead of expanding the team again.
+  // notify() writes every row in one bulk insert and skips the actor.
+  const recipients = all ? [...members].filter(id => id !== me) : targets;
+  return notify(admin, base, recipients.map(id => ({ type: 'user', id })));
+}
+
+async function getTarget(catalystApp, teamId, mid, since = null) {
   if (!ID_RE.test(String(mid))) return null;
   const rows = await catalystApp.zcql().executeZCQLQuery(
     `SELECT * FROM TeamMessages WHERE ROWID = ${mid} AND team_id = '${teamId}' LIMIT 1`);
-  return rows.length ? unwrap(rows[0]) : null;
+  const row = rows.length ? unwrap(rows[0]) : null;
+  // A message from before the viewer joined does not exist as far as they are concerned.
+  if (row && since && String(row.created_time) < since) return null;
+  return row;
 }
 
 const insertEvent = (catalystApp, user, teamId, payload) => insertMessage(catalystApp, {
@@ -179,7 +246,107 @@ const ping = (catalystApp, teamId, row) =>
   streams.publishPing(catalystApp, { t: 'msg', team_id: String(teamId), id: String(row.ROWID) });
 
 // ── routes ────────────────────────────────────────────────────────────────────
+// One-line preview of a stored message for the conversation list.
+function preview(r) {
+  const t = r.message_type;
+  if (t === T_ONCE || t === T_ONCE_IMG) return 'View-once message';
+  if (t === T_DELETED) return 'Message deleted';
+  if (t === T_POLL) return `Poll: ${parseJson(r.message)?.q || ''}`.trim();
+  if (t === T_RICH) return String(parseJson(r.message)?.x || '').slice(0, 120);
+  if (['image', 'video', 'audio', 'pdf', 'file'].includes(t)) return `Attachment: ${r.file_name || t}`;
+  return String(r.message || '').slice(0, 120);
+}
+
 module.exports = function registerChatRoutes(app) {
+
+  // Quick Chat sidebar: my team conversations and my one-to-one conversations, each with its last
+  // message and an unread count. Three ZCQL reads regardless of how many conversations exist
+  // (memberships, recent team messages, recent direct messages). Counts cover the most recent
+  // 300 messages of each kind, which is plenty for an unread badge.
+  app.get('/api/chat/conversations', async (req, res) => {
+    try {
+      const catalystApp = catalyst.initialize(req);
+      const user = await getCurrentUser(req, catalystApp);
+      if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+      const me = String(user.user_id);
+      const zcql = catalystApp.zcql();
+
+      const memberRows = await zcql.executeZCQLQuery(`SELECT team_id, joined_time FROM TeamMembers WHERE user_id = '${me}'`).catch(() => []);
+      const since = {};
+      memberRows.forEach(r => {
+        const m = r.TeamMembers || r;
+        const j = String(m.joined_time || '');
+        if (ID_RE.test(String(m.team_id))) since[String(m.team_id)] = TIME_RE.test(j) ? j : '';
+      });
+      const teamIds = Object.keys(since);
+      // Batches of 200 team ids; each batch paged (up to 3 x 300 newest rows) so a busy team can't
+      // crowd the others out of a single 300-row read. Event rows are never loaded here.
+      const batches = [];
+      for (let i = 0; i < teamIds.length; i += 200) batches.push(teamIds.slice(i, i + 200));
+      const COLS = 'team_id, sender_id, sender_name, message, message_type, file_name, read_by, created_time';
+      const dmQuery = (pattern) => selectAll(zcql,
+        `SELECT ${COLS} FROM TeamMessages WHERE team_id LIKE '${pattern}' AND message_type != '${T_EVENT}' ORDER BY created_time DESC`, 300, 3
+      ).catch(() => []);
+
+      const [teamRows, teamMsgs, dmA, dmB, users] = await Promise.all([
+        Promise.all(batches.map(b => zcql.executeZCQLQuery(`SELECT ROWID, name, is_active FROM Teams WHERE ROWID IN (${b.join(',')})`).catch(() => []))).then(p => p.flat()),
+        Promise.all(batches.map(b => selectAll(zcql,
+          `SELECT ${COLS} FROM TeamMessages WHERE team_id IN (${b.map(t => `'${t}'`).join(',')}) AND message_type != '${T_EVENT}' ORDER BY created_time DESC`, 300, 3
+        ).catch(() => []))).then(p => p.flat().sort((x, y) => String(unwrap(y).created_time).localeCompare(String(unwrap(x).created_time)))),
+        // two simple patterns instead of one OR (so the event filter applies to both)
+        dmQuery(`dm-${me}-*`),
+        dmQuery(`dm-*-${me}`),
+        getAllUsersCached(catalystApp).catch(() => []),
+      ]);
+      const dmMsgs = [...dmA, ...dmB].sort((a, b) => String(unwrap(b).created_time).localeCompare(String(unwrap(a).created_time)));
+
+      const conv = new Map(); // id -> summary
+      const touch = (id, base, r) => {
+        let c = conv.get(id);
+        if (!c) { c = { ...base, last: null, unread: 0 }; conv.set(id, c); }
+        if (!r) return;
+        if (!c.last) c.last = { text: preview(r), sender_id: String(r.sender_id), sender_name: r.sender_name, type: r.message_type, created_time: r.created_time };
+        const readers = String(r.read_by || '').split(',').map(x => x.trim());
+        if (String(r.sender_id) !== me && !readers.includes(me) && r.message_type !== T_DELETED) c.unread += 1;
+      };
+
+      const teamName = {};
+      teamRows.forEach(r => { const t = r.Teams || r; teamName[String(t.ROWID)] = { name: t.name, active: !(t.is_active === false || t.is_active === 'false') }; });
+      teamIds.forEach(id => teamName[id] && touch(id, { id, kind: 'team', name: teamName[id].name, is_active: teamName[id].active }, null));
+      teamMsgs.map(unwrap).forEach(r => {
+        const id = String(r.team_id);
+        if (!teamName[id]) return;
+        if (since[id] && String(r.created_time) < since[id]) return; // before I joined
+        touch(id, null, r);
+      });
+
+      const byId = {};
+      users.forEach(u => { byId[String(u.user_id)] = u; });
+      dmMsgs.map(unwrap).forEach(r => {
+        if (r.message_type === T_EVENT) return; // reactions, edits, deletes: state changes, not messages
+        const m = DM_RE.exec(String(r.team_id));
+        if (!m || (m[1] !== me && m[2] !== me)) return; // LIKE is a pre-filter; this is the check
+        const peerId = m[1] === me ? m[2] : m[1];
+        const peer = byId[peerId];
+        touch(String(r.team_id), { id: String(r.team_id), kind: 'dm', name: peer ? displayName(peer) : 'Former user', peer: { user_id: peerId, email: peer?.email_id || '' } }, r);
+      });
+
+      const conversations = [...conv.values()].sort((a, b) =>
+        String(b.last?.created_time || '').localeCompare(String(a.last?.created_time || '')) || String(a.name).localeCompare(String(b.name)));
+
+      // Everyone I can start a direct conversation with (same list the Users page shows).
+      const people = users
+        .filter(u => String(u.user_id) !== me && String(u.status || 'ACTIVE').toUpperCase() !== 'DISABLED')
+        .map(u => ({ user_id: String(u.user_id), name: displayName(u), email: u.email_id, dm_id: dmKey(me, u.user_id) }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, conversations, people, unread_total: conversations.reduce((n, c) => n + c.unread, 0) });
+    } catch (e) {
+      console.log('conversations error:', e.message);
+      res.status(500).json({ success: false, error: 'Could not load conversations' });
+    }
+  });
 
   // Stream connection info for the browser. { enabled:false } => client polls instead.
   app.get('/api/chat/stream', async (req, res) => {
@@ -201,10 +368,10 @@ module.exports = function registerChatRoutes(app) {
   //   (none)         latest page
   //   ?before_time=<t>  older page (infinite scroll up)
   //   ?after_time=<t>   rows at/after t (stream ping / focus); also returns `tail`
-  app.get('/api/teams/:id/messages', async (req, res) => {
+  app.get('/api/teams/:conv/messages', async (req, res) => {
     try {
       const catalystApp = catalyst.initialize(req);
-      const teamId = req.params.id;
+      const teamId = req.params.conv;
       const user = await authorize(req, res, catalystApp, teamId);
       if (!user) return;
 
@@ -222,15 +389,20 @@ module.exports = function registerChatRoutes(app) {
 
       if (afterTime) {
         rowsP = zcql.executeZCQLQuery(
-          `SELECT * FROM TeamMessages WHERE team_id = '${teamId}' AND created_time >= '${afterTime}' ORDER BY created_time ASC, CREATEDTIME ASC, ROWID ASC LIMIT ${limit}`);
+          `SELECT * FROM TeamMessages WHERE team_id = '${teamId}' AND created_time >= '${afterTime}'${sinceClause(req)} ORDER BY created_time ASC, CREATEDTIME ASC, ROWID ASC LIMIT ${limit}`);
         // Lets senders see read-ticks update without refetching history.
         tailP = zcql.executeZCQLQuery(
           `SELECT ROWID, read_by FROM TeamMessages WHERE team_id = '${teamId}' AND sender_id = '${user.user_id}' AND message_type != '${T_EVENT}' ORDER BY created_time DESC, CREATEDTIME DESC, ROWID DESC LIMIT ${TAIL_SIZE}`
         ).catch(() => []);
       } else {
+        // A page holds `limit` REAL messages. Event rows (reactions, pins, edits, deletes, "seen"
+        // markers) used to count against the page, so a busy chat showed only a few messages per
+        // load. They are fetched separately: every event in this page's time window, i.e. created
+        // at or after the page's oldest message (and before the cursor for older pages). Events
+        // are always newer than their target, so together the pages cover every event.
         const cursor = beforeTime ? ` AND created_time <= '${beforeTime}'` : '';
         rowsP = zcql.executeZCQLQuery(
-          `SELECT * FROM TeamMessages WHERE team_id = '${teamId}'${cursor} ORDER BY created_time DESC, CREATEDTIME DESC, ROWID DESC LIMIT ${limit + 1}`);
+          `SELECT * FROM TeamMessages WHERE team_id = '${teamId}' AND message_type != '${T_EVENT}'${cursor}${sinceClause(req)} ORDER BY created_time DESC, CREATEDTIME DESC, ROWID DESC LIMIT ${limit + 1}`);
       }
 
       const [rawRows, rawTail] = await Promise.all([rowsP, tailP]);
@@ -241,6 +413,15 @@ module.exports = function registerChatRoutes(app) {
         hasMore = data.length > limit;
         if (hasMore) data = data.slice(0, limit);
         data.reverse(); // oldest -> newest
+        const oldest = data.length ? String(data[0].created_time) : null;
+        if (oldest || !hasMore) {
+          const from = oldest && hasMore ? ` AND created_time >= '${oldest}'` : '';
+          const evRows = await selectAll(zcql,
+            `SELECT * FROM TeamMessages WHERE team_id = '${teamId}' AND message_type = '${T_EVENT}'${from}${cursor2(beforeTime)}${sinceClause(req)} ORDER BY created_time ASC, CREATEDTIME ASC, ROWID ASC`,
+            300, 5
+          ).catch(() => []);
+          data = data.concat(evRows.map(unwrap)).sort((a, b) => String(a.created_time).localeCompare(String(b.created_time)));
+        }
       }
 
       // Per-viewer view: other people's "delete for me" events are private, and view-once
@@ -265,10 +446,10 @@ module.exports = function registerChatRoutes(app) {
   });
 
   // Send a text message.
-  app.post('/api/teams/:id/messages', async (req, res) => {
+  app.post('/api/teams/:conv/messages', async (req, res) => {
     try {
       const catalystApp = catalyst.initialize(req);
-      const teamId = req.params.id;
+      const teamId = req.params.conv;
       const user = await authorize(req, res, catalystApp, teamId);
       if (!user) return;
 
@@ -283,7 +464,7 @@ module.exports = function registerChatRoutes(app) {
       const threadId = req.body?.thread_id ? String(req.body.thread_id) : null;
       const once     = req.body?.once === true;
       for (const ref of [replyTo, threadId].filter(Boolean)) {
-        const t = await getTarget(catalystApp, teamId, ref);
+        const t = await getTarget(catalystApp, teamId, ref, req.chatSince);
         if (!t || t.message_type === T_EVENT || t.message_type === T_DELETED) {
           return res.status(400).json({ success: false, error: 'The message you are replying to no longer exists' });
         }
@@ -311,7 +492,12 @@ module.exports = function registerChatRoutes(app) {
       });
 
       ping(catalystApp, teamId, row);
-      res.json({ success: true, data: row });
+      // View-once text is private by design, so it never goes into a notification preview.
+      const notify_to = once ? [] : await notifyMentions(req, teamId, user, text, req.body).catch((e) => {
+        console.log('chat mention notify error:', e.message);
+        return [];
+      });
+      res.json({ success: true, data: row, notify_to });
     } catch (e) {
       console.log('chat send error:', e.message);
       res.status(500).json({ success: false, error: e.message });
@@ -319,10 +505,10 @@ module.exports = function registerChatRoutes(app) {
   });
 
   // Create a poll.
-  app.post('/api/teams/:id/polls', async (req, res) => {
+  app.post('/api/teams/:conv/polls', async (req, res) => {
     try {
       const catalystApp = catalyst.initialize(req);
-      const teamId = req.params.id;
+      const teamId = req.params.conv;
       const user = await authorize(req, res, catalystApp, teamId);
       if (!user) return;
 
@@ -353,15 +539,15 @@ module.exports = function registerChatRoutes(app) {
   });
 
   // React / pin / unpin / vote / delete-for-me / delete-for-everyone on one message.
-  app.post('/api/teams/:id/messages/:mid/events', async (req, res) => {
+  app.post('/api/teams/:conv/messages/:mid/events', async (req, res) => {
     try {
       const catalystApp = catalyst.initialize(req);
-      const teamId = req.params.id;
+      const teamId = req.params.conv;
       const user = await authorize(req, res, catalystApp, teamId);
       if (!user) return;
 
       const op = String(req.body?.op ?? '');
-      const target = await getTarget(catalystApp, teamId, req.params.mid);
+      const target = await getTarget(catalystApp, teamId, req.params.mid, req.chatSince);
       if (!target || target.message_type === T_EVENT) {
         return res.status(404).json({ success: false, error: 'Message not found' });
       }
@@ -398,6 +584,18 @@ module.exports = function registerChatRoutes(app) {
           payload = { o: 'vote', t: tid, i: picks.sort((a, b) => a - b) }; // [] clears my vote
           break;
         }
+        case 'edit': {
+          // Only the sender may edit, and only plain text / reply / thread messages.
+          if (!mine) return res.status(403).json({ success: false, error: 'You can only edit your own messages' });
+          if (isDeleted || (target.message_type !== 'text' && target.message_type !== T_RICH)) {
+            return res.status(400).json({ success: false, error: 'This message cannot be edited' });
+          }
+          const x = String(req.body?.x ?? '').trim();
+          if (!x) return res.status(400).json({ success: false, error: 'Message is empty' });
+          if (x.length > MAX_TEXT) return res.status(400).json({ success: false, error: `Message too long (max ${MAX_TEXT} characters)` });
+          payload = { o: 'edit', t: tid, x };
+          break;
+        }
         case 'delme':
           payload = { o: 'delme', t: tid };
           break;
@@ -414,9 +612,7 @@ module.exports = function registerChatRoutes(app) {
               await catalystApp.datastore().table('TeamMessages').updateRow({ ROWID: target.ROWID, message: '​', message_type: T_DELETED });
             }
             if (fileId) {
-              const fsApp = fileApp(req);
-              resolveChatFolderId(fsApp)
-                .then(fid => fsApp.filestore().folder(fid).deleteFile(fileId))
+              storage.remove(fileApp(req), 'chat', fileId)
                 .catch(() => {}); // best effort; the file route also refuses deleted rows
             }
           }
@@ -437,14 +633,14 @@ module.exports = function registerChatRoutes(app) {
   });
 
   // Open a view-once message. The content is released at most once per person.
-  app.post('/api/teams/:id/messages/:mid/reveal', async (req, res) => {
+  app.post('/api/teams/:conv/messages/:mid/reveal', async (req, res) => {
     try {
       const catalystApp = catalyst.initialize(req);
-      const teamId = req.params.id;
+      const teamId = req.params.conv;
       const user = await authorize(req, res, catalystApp, teamId);
       if (!user) return;
 
-      const target = await getTarget(catalystApp, teamId, req.params.mid);
+      const target = await getTarget(catalystApp, teamId, req.params.mid, req.chatSince);
       if (!target || (target.message_type !== T_ONCE && target.message_type !== T_ONCE_IMG)) {
         return res.status(404).json({ success: false, error: 'This message is no longer available' });
       }
@@ -454,23 +650,38 @@ module.exports = function registerChatRoutes(app) {
 
       let event = null;
       if (!isSender) {
-        // Exact JSON written by this route, so a LIKE on the full string is a precise match.
-        const seen = await catalystApp.zcql().executeZCQLQuery(
-          `SELECT ROWID FROM TeamMessages WHERE team_id = '${teamId}' AND message_type = '${T_EVENT}' AND message LIKE '${JSON.stringify({ o: 'viewed', t: tid, u: me })}' LIMIT 1`
-        ).catch(() => []);
-        if (seen.length) return res.status(410).json({ success: false, error: 'You have already viewed this message' });
-        // Record first, then release, so a replayed request can never get a second copy.
-        event = await insertEvent(catalystApp, user, teamId, { o: 'viewed', t: tid, u: me });
-        ping(catalystApp, teamId, event);
+        const lockKey = `${tid}:${me}`;
+        if (revealLocks.has(lockKey)) return res.status(409).json({ success: false, error: 'Already opening this message' });
+        revealLocks.add(lockKey);
+        try {
+          // Exact JSON written by this route, so a LIKE on the full string is a precise match.
+          const viewedQuery = `SELECT ROWID, created_time FROM TeamMessages WHERE team_id = '${teamId}' AND message_type = '${T_EVENT}' AND message LIKE '${JSON.stringify({ o: 'viewed', t: tid, u: me })}'`;
+          // If the check itself fails, refuse (fail closed) rather than risk releasing a second time.
+          const seen = await catalystApp.zcql().executeZCQLQuery(`${viewedQuery} LIMIT 1`).catch(() => null);
+          if (seen === null) return res.status(503).json({ success: false, error: 'Could not check this message right now. Try again.' });
+          if (seen.length) return res.status(410).json({ success: false, error: 'You have already viewed this message' });
+          // Record first, then release, so a replayed request can never get a second copy.
+          event = await insertEvent(catalystApp, user, teamId, { o: 'viewed', t: tid, u: me });
+          // Two requests racing on different instances can both get this far. Re-read: only the
+          // earliest "viewed" row may release the content; any other request removes its row.
+          const all = (await catalystApp.zcql().executeZCQLQuery(`${viewedQuery} LIMIT 10`).catch(() => null)) || [];
+          const rows = all.map(unwrap).sort((a, b) =>
+            String(a.created_time).localeCompare(String(b.created_time)) || String(a.ROWID).localeCompare(String(b.ROWID)));
+          if (rows.length > 1 && String(rows[0].ROWID) !== String(event.ROWID)) {
+            await catalystApp.datastore().table('TeamMessages').deleteRow(event.ROWID).catch(() => {});
+            return res.status(410).json({ success: false, error: 'You have already viewed this message' });
+          }
+          ping(catalystApp, teamId, event);
+        } finally {
+          revealLocks.delete(lockKey);
+        }
       }
 
       try {
         if (target.message_type === T_ONCE) {
           return res.json({ success: true, kind: 'text', text: parseJson(target.message)?.x || '', event });
         }
-        const fsApp = fileApp(req);
-        const data = await fsApp.filestore().folder(await resolveChatFolderId(fsApp)).downloadFile(String(target.file_id));
-        const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data.data || data);
+        const buffer = await storage.get(fileApp(req), 'chat', String(target.file_id));
         const kind = FILE_TYPES[extOf(target.file_name)];
         res.setHeader('Cache-Control', 'no-store');
         return res.json({
@@ -489,11 +700,11 @@ module.exports = function registerChatRoutes(app) {
   });
 
   // Send an attachment (optional caption).
-  app.post('/api/teams/:id/messages/upload', async (req, res) => {
+  app.post('/api/teams/:conv/messages/upload', async (req, res) => {
     const file = req.files?.file;
     try {
       const catalystApp = catalyst.initialize(req);
-      const teamId = req.params.id;
+      const teamId = req.params.conv;
       const user = await authorize(req, res, catalystApp, teamId);
       if (!user) return;
 
@@ -507,14 +718,8 @@ module.exports = function registerChatRoutes(app) {
       if (once && kind[0] !== 'image') return res.status(400).json({ success: false, error: 'Only images can be sent as view-once' });
       if (once && file.size > MAX_ONCE_IMAGE) return res.status(413).json({ success: false, error: 'View-once images must be under 5MB' });
 
-      const storedName = `chat_${teamId}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
-      const fsApp = fileApp(req);
-      const folderId = await resolveChatFolderId(fsApp);
-      const uploaded = await fsApp.filestore().folder(folderId).uploadFile({
-        code: fs.createReadStream(file.tempFilePath),
-        name: storedName,
-      });
-      const fileId = String(uploaded.id || uploaded.file_id || uploaded.file_details?.id || uploaded.file_details?.file_id);
+      // At most 10 MB, so read it whole: a buffer has a known length and no stream to leak.
+      const fileId = await storage.put(fileApp(req), 'chat', fs.readFileSync(file.tempFilePath), kind[1]);
 
       const caption = String(req.body?.caption ?? '').trim().slice(0, MAX_TEXT);
       const row = await insertMessage(catalystApp, {
@@ -541,16 +746,17 @@ module.exports = function registerChatRoutes(app) {
   });
 
   // Mark other people's recent messages as read by me (one bulk update).
-  app.patch('/api/teams/:id/messages/read', async (req, res) => {
+  app.patch('/api/teams/:conv/messages/read', async (req, res) => {
     try {
       const catalystApp = catalyst.initialize(req);
-      const teamId = req.params.id;
+      const teamId = req.params.conv;
       const user = await authorize(req, res, catalystApp, teamId);
       if (!user) return;
 
       const me = String(user.user_id);
+      let event = null;
       const rows = await catalystApp.zcql().executeZCQLQuery(
-        `SELECT ROWID, read_by FROM TeamMessages WHERE team_id = '${teamId}' AND sender_id != '${me}' ORDER BY created_time DESC, CREATEDTIME DESC, ROWID DESC LIMIT ${MAX_LIMIT}`
+        `SELECT ROWID, read_by, created_time FROM TeamMessages WHERE team_id = '${teamId}' AND sender_id != '${me}' AND message_type != '${T_EVENT}'${sinceClause(req)} ORDER BY created_time DESC, CREATEDTIME DESC, ROWID DESC LIMIT ${MAX_LIMIT}`
       );
       const updates = rows.map(unwrap)
         .filter(r => !String(r.read_by || '').split(',').map(s => s.trim()).includes(me))
@@ -558,9 +764,16 @@ module.exports = function registerChatRoutes(app) {
 
       if (updates.length) {
         await catalystApp.datastore().table('TeamMessages').updateRows(updates);
+        // "Seen" marker: lets senders show WHEN each person read their messages. One small event row
+        // per batch; clients fold it (a message is seen by me once my marker covers its created_time).
+        const fresh = rows.map(unwrap).filter(r => updates.some(u => String(u.ROWID) === String(r.ROWID)));
+        const newest = fresh.reduce((a, r) => (!a || String(r.created_time) > String(a.created_time) ? r : a), null);
+        if (newest) {
+          event = await insertEvent(catalystApp, user, teamId, { o: 'seen', t: String(newest.ROWID), ts: String(newest.created_time) }).catch(() => null);
+        }
         streams.publishPing(catalystApp, { t: 'read', team_id: String(teamId), uid: me });
       }
-      res.json({ success: true, marked: updates.length });
+      res.json({ success: true, marked: updates.length, event });
     } catch (e) {
       console.log('chat read error:', e.message);
       res.status(500).json({ success: false, error: e.message });
@@ -577,7 +790,7 @@ module.exports = function registerChatRoutes(app) {
       if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
       const rows = await catalystApp.zcql().executeZCQLQuery(
-        `SELECT team_id, sender_id, file_name, message_type FROM TeamMessages WHERE file_id = '${fileId}' LIMIT 1`);
+        `SELECT team_id, sender_id, file_name, message_type, created_time FROM TeamMessages WHERE file_id = '${fileId}' LIMIT 1`);
       if (!rows.length) return res.status(404).json({ success: false, error: 'File not found' });
       const msg = unwrap(rows[0]);
       if (msg.message_type === T_DELETED) return res.status(404).json({ success: false, error: 'This message was deleted' });
@@ -585,13 +798,19 @@ module.exports = function registerChatRoutes(app) {
       if (msg.message_type === T_ONCE_IMG && String(msg.sender_id) !== String(user.user_id)) {
         return res.status(403).json({ success: false, error: 'View-once media can only be opened from the chat' });
       }
-      if (!(await canAccessTeam(catalystApp, user, String(msg.team_id)))) {
-        return res.status(403).json({ success: false, error: 'Not a member of this team' });
+      const access = await teamAccess(catalystApp, user, String(msg.team_id));
+      if (!access.ok) return res.status(403).json({ success: false, error: 'You do not have access to this file' });
+      if (access.since && String(msg.created_time) < access.since) {
+        return res.status(404).json({ success: false, error: 'File not found' });
       }
 
-      const fsApp = fileApp(req);
-      const data = await fsApp.filestore().folder(await resolveChatFolderId(fsApp)).downloadFile(fileId);
-      const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data.data || data);
+      let buffer;
+      try {
+        buffer = await storage.get(fileApp(req), 'chat', fileId);
+      } catch (e) {
+        if (e.notFound) return res.status(404).json({ success: false, error: 'File not found' });
+        throw e;
+      }
 
       const kind = FILE_TYPES[extOf(msg.file_name)];
       const inline = kind && INLINE_TYPES.has(kind[0]);
@@ -608,3 +827,5 @@ module.exports = function registerChatRoutes(app) {
     }
   });
 };
+
+module.exports.dmKey = dmKey;

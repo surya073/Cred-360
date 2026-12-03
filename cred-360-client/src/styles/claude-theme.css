@@ -1,0 +1,490 @@
+/* ════════════════════════════════════════════════════════════
+   CRED 360 — "Paper & Clay" theme. Loaded LAST.
+   Warm paper surfaces, clay (terracotta) accent, serif headings,
+   flat quiet cards. Plus a distinct close button per overlay type.
+════════════════════════════════════════════════════════════ */
+
+:root, [data-theme="light"] {
+  --clay:        #c6613f;
+  --clay-hover:  #b5532f;
+  --clay-soft:   #f6e6dd;
+  --ink:         #141413;
+
+  --primary:       var(--clay);
+  --primary-dark:  var(--clay-hover);
+  --primary-light: var(--clay-soft);
+  --primary-rgb:   198 97 63;
+  --accent-green:  #5b8a5a;
+
+  --bg-primary:       #ffffff;
+  --bg-primary-rgb:   255 255 255;
+  --bg-secondary:     #faf9f5;
+  --bg-tertiary:      #f0eee6;
+  --text-primary:     #1f1e1d;
+  --text-secondary:   #5e5d59;
+  --text-muted:       #8a887f;
+  --border:           #e8e5db;
+  --border-hover:     #d6d2c4;
+  --border-strong:    #cbc6b5;
+
+  --success: #4d7c4f;  --success-bg: #eef4ea;
+  --danger:  #b8402f;  --danger-bg:  #fbeeea;
+  --warning: #b9770e;  --warning-bg: #fbf3e2;
+  --info:    #3f6f8f;  --info-bg:    #eaf1f6;
+
+  --glass-bg:     #ffffff;
+  --glass-bg-2:   #ffffff;
+  --glass-line:   #e8e5db;
+  --glass-shadow: 0 1px 2px rgba(60, 40, 20, 0.06);
+  --page-bg:      #faf9f5;
+  --card-bg:      #ffffff;
+  --surface:      #ffffff;
+  --surface-head: #ffffff;
+
+  --shadow-xs: 0 1px 1px rgba(60, 40, 20, 0.04);
+  --shadow-sm: 0 1px 2px rgba(60, 40, 20, 0.06);
+  --shadow-md: 0 4px 14px rgba(60, 40, 20, 0.08);
+  --shadow-lg: 0 10px 30px rgba(60, 40, 20, 0.12);
+  --shadow-xl: 0 20px 56px rgba(60, 40, 20, 0.18);
+  --glow-primary: 0 0 0 3px rgb(198 97 63 / 0.22);
+
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+
+  --font: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-serif: 'Source Serif 4', 'Newsreader', Georgia, 'Times New Roman', serif;
+}
+
+[data-theme="dark"] {
+  --clay:        #d97757;
+  --clay-hover:  #e48a6c;
+  --clay-soft:   rgba(217, 119, 87, 0.16);
+
+  --primary:       var(--clay);
+  --primary-dark:  #c6613f;
+  --primary-light: var(--clay-soft);
+  --primary-rgb:   217 119 87;
+
+  --bg-primary:       #262624;
+  --bg-primary-rgb:   38 38 36;
+  --bg-secondary:     #1f1e1d;
+  --bg-tertiary:      #30302e;
+  --text-primary:     #faf9f5;
+  --text-secondary:   #c2c0b6;
+  --text-muted:       #8d8b82;
+  --border:           #3a3935;
+  --border-hover:     #4b4a44;
+  --border-strong:    #55544d;
+
+  --success: #8fbf8c;  --success-bg: rgba(143, 191, 140, 0.12);
+  --danger:  #ee8a7a;  --danger-bg:  rgba(238, 138, 122, 0.12);
+  --warning: #e3b15c;  --warning-bg: rgba(227, 177, 92, 0.12);
+  --info:    #85b2d1;  --info-bg:    rgba(133, 178, 209, 0.12);
+
+  --glass-bg:     #262624;
+  --glass-bg-2:   #262624;
+  --glass-line:   #3a3935;
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --page-bg:      #1f1e1d;
+  --card-bg:      #262624;
+  --surface:      #262624;
+  --surface-head: #262624;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.5);
+  --shadow-xl: 0 20px 56px rgba(0, 0, 0, 0.6);
+  --glow-primary: 0 0 0 3px rgb(217 119 87 / 0.28);
+}
+
+/* ── Canvas & type ─────────────────────────────────────────── */
+html, body { background: var(--bg-secondary); }
+body { font-family: var(--font); color: var(--text-primary); -webkit-font-smoothing: antialiased; }
+.app-container { background: var(--bg-secondary); }
+
+.page-title, .card-title, .modal-title, .offcanvas-title,
+.login-hero h2, .eu-modal-header h3, .eu-offcanvas-header h2, .eu-offcanvas-header h3 {
+  font-family: var(--font-serif);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+.page-title { font-size: 28px; }
+.modal-title, .offcanvas-title { font-size: 18px; }
+[data-theme="dark"] .page-title, [data-theme="dark"] .card-title { color: var(--text-primary); }
+
+::selection { background: rgb(var(--primary-rgb) / 0.25); }
+:focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; }
+
+/* ── Surfaces: flat paper, hairline border, no glass ───────── */
+.card, .stat-card, .dropdown, .dropdown-menu, .popover,
+.notif-panel, .notification-panel, .settings-card, .team-card, .chat-panel {
+  background: var(--card-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+}
+.card:hover, .stat-card:hover {
+  border-color: var(--border-hover);
+  box-shadow: var(--shadow-md);
+}
+[data-theme="dark"] .stat-card { background: var(--card-bg); }
+
+/* ── Sidebar: calm cream rail, clay marker ─────────────────── */
+.sidebar, [data-theme="dark"] .sidebar, [data-theme="light"] .sidebar {
+  background: var(--bg-secondary);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: none;
+}
+.sidebar-item, [data-theme="light"] .sidebar-item {
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 9px 12px;
+}
+.sidebar-item:hover, [data-theme="light"] .sidebar-item:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+.sidebar-item.active, [data-theme="dark"] .sidebar-item.active, [data-theme="light"] .sidebar-item.active {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border-color: var(--border);
+  box-shadow: none;
+  font-weight: 600;
+}
+.sidebar-item.active::after { background: var(--clay); box-shadow: none; }
+.sidebar-item.active .sidebar-item-icon, [data-theme="light"] .sidebar-item.active .sidebar-item-icon { color: var(--clay); }
+.sidebar-logo-text, [data-theme="light"] .sidebar-logo-text {
+  color: var(--text-primary);
+  font-family: var(--font-serif);
+  font-weight: 600;
+  font-size: 20px;
+  letter-spacing: -0.01em;
+}
+.sidebar-user-name, [data-theme="light"] .sidebar-user-name { color: var(--text-primary); }
+.sidebar-user-role, .sidebar-section-label,
+[data-theme="light"] .sidebar-user-role, [data-theme="light"] .sidebar-section-label { color: var(--text-muted); }
+.sidebar-footer, [data-theme="light"] .sidebar-footer { border-top-color: var(--border); }
+
+/* ── Navbar ────────────────────────────────────────────────── */
+.navbar, [data-theme="dark"] .navbar {
+  background: var(--bg-secondary);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: none;
+  background-image: none;
+}
+.navbar-search-pill {
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.navbar-search-pill:focus-within { border-color: var(--clay); box-shadow: var(--glow-primary); }
+
+/* ── Inputs ────────────────────────────────────────────────── */
+.form-input, .search-input, .filter-select, select, textarea,
+[data-theme="dark"] .form-input, [data-theme="dark"] .search-input,
+[data-theme="dark"] .filter-select, [data-theme="dark"] select, [data-theme="dark"] textarea {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-hover);
+  border-radius: 10px;
+  color: var(--text-primary);
+}
+.form-input:focus, .search-input:focus, .filter-select:focus, select:focus, textarea:focus {
+  border-color: var(--clay);
+  box-shadow: var(--glow-primary);
+  outline: none;
+}
+[data-theme="dark"] option { background: var(--bg-primary); color: var(--text-primary); }
+
+/* ── Buttons ───────────────────────────────────────────────── */
+.btn { border-radius: 10px; font-weight: 600; }
+.btn-primary,
+[data-theme="light"] .btn-primary,
+[data-theme="dark"] .btn-primary {
+  background: var(--clay);
+  color: var(--on-clay, #fff);
+  border: 1px solid var(--clay-hover);
+  text-shadow: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(60, 40, 20, 0.15);
+}
+.btn-primary:hover,
+[data-theme="dark"] .btn-primary:hover {
+  background: var(--clay-hover);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 3px 10px rgb(var(--primary-rgb) / 0.35);
+  transform: translateY(-1px);
+}
+.btn-primary:active { transform: translateY(0); }
+.btn-secondary, [data-theme="dark"] .btn-secondary {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-hover);
+  color: var(--text-primary);
+}
+.btn-secondary:hover { background: var(--bg-tertiary); }
+
+/* ── Tables ────────────────────────────────────────────────── */
+.data-table th {
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  font-size: 11px;
+  letter-spacing: 0.07em;
+  border-bottom: 1px solid var(--border);
+}
+.data-table tr:hover td { background: var(--bg-secondary); }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-hover); border-radius: 10px;
+  border: 2px solid transparent; background-clip: content-box;
+}
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ── Modal shell ───────────────────────────────────────────── */
+.modal-overlay, .eu-modal-backdrop, .sa-overlay, .gs-modal-backdrop,
+.offcanvas-backdrop, .eu-offcanvas-backdrop {
+  background: rgba(31, 30, 29, 0.45);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.modal, .eu-modal, .sa-modal {
+  background: var(--bg-primary);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  box-shadow: var(--shadow-xl);
+}
+.modal-header {
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border);
+  padding: 20px 24px 16px;
+}
+.modal-footer { background: var(--bg-secondary); border-top: 1px solid var(--border); }
+
+/* Drawers: flat paper header (replaces aurora art), clay rule */
+.offcanvas-panel, .eu-offcanvas, .ks-oc {
+  background: var(--bg-primary);
+  border-left: 1px solid var(--border);
+  box-shadow: -16px 0 48px rgba(60, 40, 20, 0.2);
+}
+.offcanvas-header, .eu-offcanvas-header, .ks-oc-head,
+[data-theme="dark"] .offcanvas-header, [data-theme="dark"] .eu-offcanvas-header, [data-theme="dark"] .ks-oc-head {
+  background-image: none;
+  background-color: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+  position: relative;
+}
+.offcanvas-header::after, .eu-offcanvas-header::after, .ks-oc-head::after {
+  content: ''; position: absolute; left: 0; bottom: -1px; width: 72px; height: 2px; background: var(--clay);
+}
+.settings-content .card-header { background-image: none; background-color: var(--bg-secondary); }
+
+/* ════════════════════════════════════════════════════════════
+   CLOSE BUTTON — one design everywhere: dashed clay ring that
+   spins and fills on hover (modals, drawers, popups, search)
+════════════════════════════════════════════════════════════ */
+.modal-close, .offcanvas-close, .eu-offcanvas-close, .eu-modal-close,
+.gs-modal-close, .sa-close, .chat-lightbox-close {
+  position: relative;
+  width: 34px; height: 34px; min-width: 34px; padding: 0; margin: 0;
+  border-radius: 50%;
+  background: var(--bg-primary);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  border: 1.5px dashed var(--clay);
+  box-shadow: none;
+  color: var(--clay);
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 14px; line-height: 1;
+  cursor: pointer; flex-shrink: 0;
+  transform: none;
+  transition: background 0.2s, color 0.2s, transform 0.2s;
+}
+.modal-close:hover, .offcanvas-close:hover, .eu-offcanvas-close:hover, .eu-modal-close:hover,
+.gs-modal-close:hover, .sa-close:hover, .chat-lightbox-close:hover {
+  background: var(--clay); color: var(--on-clay, #fff); border-style: solid; border-color: var(--clay);
+  padding: 0; transform: none;
+  animation: ks-spin .55s ease-out 1;
+}
+.modal-close:hover > *, .offcanvas-close:hover > *, .eu-offcanvas-close:hover > *,
+.gs-modal-close:hover > *, .sa-close:hover > *, .chat-lightbox-close:hover > * {
+  animation: ks-spin .55s ease-out 1 reverse;
+}
+.modal-close:active, .offcanvas-close:active, .eu-modal-close:active,
+.gs-modal-close:active, .sa-close:active, .chat-lightbox-close:active { transform: scale(0.9); }
+@keyframes ks-spin { to { transform: rotate(360deg); } }
+
+/* drop the earlier per-type decorations */
+.modal-lg .modal-close::after, .modal-xl .modal-close::after, .gs-modal-close::after,
+.eu-modal-close::before { content: none; }
+.eu-modal-close { font-size: 0; }
+.eu-modal-close::after { content: '×'; font-size: 22px; line-height: 1; transform: none; }
+.eu-modal-close:hover::after { animation: ks-spin .55s ease-out 1 reverse; }
+
+/* popups & lightbox sit in a corner */
+.sa-close { position: absolute; top: 12px; right: 12px; }
+.chat-lightbox-close {
+  position: absolute; top: 18px; right: 20px; width: 40px; height: 40px;
+  background: rgba(255, 255, 255, 0.1); color: #fff; border-color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-close:hover, .offcanvas-close:hover, .eu-modal-close:hover, .gs-modal-close:hover,
+  .sa-close:hover, .chat-lightbox-close:hover, .eu-offcanvas-close:hover,
+  .modal-close:hover > *, .offcanvas-close:hover > *, .sa-close:hover > *, .gs-modal-close:hover > *,
+  .chat-lightbox-close:hover > *, .eu-modal-close:hover::after { animation: none !important; }
+}
+
+/* ── Login: swap the navy hero for warm paper ──────────────── */
+.login-page {
+  --lg-card: #ffffff; --lg-line: var(--border); --lg-text: var(--text-primary);
+  --lg-muted: var(--text-secondary); --lg-accent: var(--clay); --lg-accent-2: var(--accent-green);
+  background: var(--bg-secondary);
+}
+.login-page::before { opacity: 0; }
+.login-hero h2 em { background: none; color: var(--clay); -webkit-text-fill-color: var(--clay); font-style: italic; }
+.login-hero-brand img { filter: none; }
+.login-feature { background: var(--bg-primary); border: 1px solid var(--border); backdrop-filter: none; box-shadow: var(--shadow-xs); }
+.login-feature svg, .login-feature:nth-child(even) svg { color: var(--clay); }
+.login-card {
+  background: var(--bg-primary); backdrop-filter: none; -webkit-backdrop-filter: none;
+  border: 1px solid var(--border); border-radius: 22px; box-shadow: var(--shadow-lg);
+}
+.login-card::before { background: var(--clay); height: 3px; }
+.login-badge { color: var(--accent-green); background: var(--success-bg); border-color: transparent; }
+
+
+/* shell-nexus tinted the brand mark green in light mode; keep it ink */
+[data-theme="light"] .navbar-brand img { filter: none; }
+[data-theme="dark"] ::-webkit-scrollbar-thumb { background: var(--border-hover); background-clip: content-box; }
+[data-theme="dark"] .form-input, [data-theme="dark"] .search-input,
+[data-theme="dark"] .filter-select, [data-theme="dark"] select, [data-theme="dark"] textarea { background: var(--bg-primary); }
+
+/* ════════════════════════════════════════════════════════════
+   Retint the old green "nexus" shell + dashboard (Paper & Clay)
+════════════════════════════════════════════════════════════ */
+
+/* ── Dashboard ─────────────────────────────────────────────── */
+html[data-theme] .nx-dash {
+  --nx-bg: var(--bg-secondary);
+  --nx-card: var(--bg-primary);
+  --nx-card-2: var(--bg-tertiary);
+  --nx-line: var(--border);
+  --nx-text: var(--text-primary);
+  --nx-muted: var(--text-muted);
+  --nx-green: var(--clay);
+  --nx-purple: var(--clay);
+  --nx-lime: #d9a441;
+  --nx-bar: var(--bg-tertiary);
+  background: transparent;
+  box-shadow: none;
+  padding: 4px 0 20px;
+}
+.nx-title { font-family: var(--font-serif); font-weight: 500; letter-spacing: -0.01em; }
+.nx-card-head h2, .nx-tx-head h2 { font-family: var(--font-serif); font-weight: 500; }
+.nx-card, .nx-chip { box-shadow: var(--shadow-xs); }
+.nx-refresh { background: var(--bg-primary); border-color: var(--border-hover); }
+.nx-pill { background: var(--bg-primary); border: 1px solid var(--border); color: var(--text-secondary); }
+.nx-pill:hover { border-color: var(--border-hover); color: var(--text-primary); }
+.nx-pill.on, html[data-theme] .nx-pill.on { background: var(--clay); border-color: var(--clay); color: var(--on-clay, #fff); }
+.nx-badge.g { background: var(--success-bg); color: var(--success); }
+.nx-badge.p { background: var(--clay-soft); color: var(--clay); }
+.nx-tx-st.strong { color: var(--success); }
+.nx-tx-st.moderate { color: var(--warning); }
+.nx-tx-st.weak { color: var(--danger); }
+
+/* "wallet" health card */
+html[data-theme] .nx-right .nx-mycard, html[data-theme] .nx-glass {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+.nx-c3 { background: var(--clay); opacity: 0.25; }
+.nx-c2 { background: var(--clay); opacity: 0.5; }
+.nx-c1 { background: linear-gradient(135deg, var(--clay), var(--clay-hover)); color: var(--on-clay, #fff); box-shadow: 0 8px 22px rgb(var(--primary-rgb) / 0.3); }
+.nx-plus { color: var(--clay); }
+html[data-theme] .nx-tile { background: var(--clay-soft); }
+html[data-theme] .nx-wave { background: var(--bg-tertiary); }
+html[data-theme] .nx-avs span { border-color: var(--clay-soft); color: var(--on-clay, #fff); }
+.nx-wave path { stroke: var(--clay); }
+.nx-ava { color: #fff; }
+
+/* ── Desktop icon rail & top bar ───────────────────────────── */
+@media (min-width: 769px) {
+  html[data-theme] .sidebar, html[data-theme] .sidebar.collapsed {
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+  }
+  html[data-theme] .sidebar-item, html[data-theme] .sidebar.collapsed .sidebar-item {
+    color: var(--text-muted);
+    background: transparent;
+  }
+  html[data-theme] .sidebar-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+  html[data-theme] .sidebar-item.active {
+    background: var(--clay-soft);
+    color: var(--clay);
+    border: 0;
+    box-shadow: none;
+  }
+  html[data-theme] .sidebar-item.active .sidebar-item-icon { color: var(--clay); }
+  html[data-theme] .sidebar-section-label { background: var(--border); }
+  html[data-theme] .sidebar-logout {
+    color: var(--text-muted); background: transparent; border: 1px solid var(--border);
+  }
+  html[data-theme] .sidebar-logout:hover { color: var(--danger); background: var(--danger-bg); border-color: transparent; }
+  html[data-theme] .navbar, html[data-theme] .navbar.sidebar-collapsed {
+    background-image: none;
+    background-color: var(--bg-secondary);
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+  }
+  .navbar-brand span { font-family: var(--font-serif); font-size: 18px; font-weight: 600; }
+}
+html[data-theme] .navbar-search-pill { background: var(--bg-primary); border: 1px solid var(--border); }
+
+.btn-primary svg, html[data-theme] .btn-primary svg, .btn-primary:disabled { color: var(--on-clay, #fff); }
+.nx-plus { background: var(--on-clay, #fff); }
+
+/* ── Colour theme picker (Settings > Appearance) ───────────── */
+.palette-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; padding: 4px 0 8px; }
+.palette-card {
+  text-align: left; cursor: pointer; font: inherit; color: var(--text-primary);
+  display: flex; flex-direction: column; gap: 4px; padding: 12px;
+  background: var(--bg-primary); border: 1.5px solid var(--border); border-radius: 14px;
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+.palette-card:hover { border-color: var(--border-hover); transform: translateY(-1px); }
+.palette-card.active { border-color: var(--clay); box-shadow: var(--glow-primary); }
+.palette-swatch { display: flex; height: 44px; border-radius: 9px; overflow: hidden; margin-bottom: 8px; border: 1px solid var(--border); }
+.palette-swatch i { flex: 1; }
+.palette-swatch i:nth-child(1) { flex: 2; }
+.palette-name { font-weight: 650; font-size: 14px; }
+.palette-style { font-size: 12px; color: var(--text-muted); }
+
+/* aurora banner art on card headers → flat */
+html[data-theme] .card-header, html[data-theme] .settings-content .card-header {
+  background-image: none; background-color: var(--bg-secondary);
+}
+.settings-section-label { margin-top: 18px; margin-bottom: 8px; }
+
+/* Page-level stylesheets (lazy chunks) load after this file; beat them on specificity so every
+   close button is the same ring, with exactly one cross. */
+html .eu-modal-close {
+  position: relative; width: 34px; height: 34px; min-width: 34px; padding: 0 !important; margin: 0;
+  border-radius: 50%; background: var(--bg-primary) !important; border: 1.5px dashed var(--clay) !important;
+  color: var(--clay) !important; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 0 !important; line-height: 1; cursor: pointer; flex-shrink: 0;
+  transition: background .2s, color .2s, transform .2s;
+}
+html .eu-modal-close::after { content: '×'; font-size: 22px; line-height: 1; position: static; display: block; }
+html .eu-modal-close:hover { background: var(--clay) !important; color: var(--on-clay, #fff) !important; border-style: solid !important; }
+html .eu-modal-close:hover::after { animation: ks-spin .55s ease-out 1 reverse; }

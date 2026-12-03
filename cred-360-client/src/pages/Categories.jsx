@@ -5,6 +5,9 @@ import {
   RiRefreshLine, RiCloseLine, RiCheckLine, RiSearchLine,
 } from 'react-icons/ri';
 import Toast, { useToast } from '../components/Toast';
+import ViewToggle, { useViewMode } from '../components/ViewToggle';
+import CloseButton from '../components/CloseButton';
+import { Num, SkelCards } from '../components/Skeleton';
 
 const API = '/server/cred_360_function';
 const PER_PAGE = 8;
@@ -53,6 +56,7 @@ const Categories = () => {
   const { toasts, removeToast, toast } = useToast();
 
   const [allCategories, setAllCategories] = useState([]);
+  const [catView, setCatView]           = useViewMode('categories', 'row'); // 'row' table or 'grid' cards
   const [loading, setLoading]             = useState(true);
   const [search, setSearch]               = useState('');
   const [searchInput, setSearchInput]     = useState('');
@@ -192,7 +196,7 @@ const Categories = () => {
         <div>
           <h1 className="page-title">Categories</h1>
           <p className="page-subtitle">
-            {filtered.length} categor{filtered.length === 1 ? 'y' : 'ies'}
+            <Num loading={loading}>{filtered.length}</Num> categor{filtered.length === 1 ? 'y' : 'ies'}
             {search && ` matching "${search}"`}
           </p>
         </div>
@@ -238,15 +242,18 @@ const Categories = () => {
             )}
           </div>
           <span style={{ fontSize: 12, color: 'var(--text-muted)', marginLeft: 'auto' }}>
-            {allCategories.length} total
+            <Num loading={loading}>{allCategories.length}</Num> total
           </span>
+          <ViewToggle value={catView} onChange={setCatView} />
         </div>
 
         {/* ── Table ── */}
         {loading ? (
+          catView === 'grid' ? <SkelCards count={4} /> : (
           <div className="table-loading">
             {[...Array(5)].map((_, i) => <div key={i} className="skeleton-row" />)}
           </div>
+          )
         ) : paginated.length === 0 ? (
           <div className="empty-state">
             <RiPriceTag3Line size={40} />
@@ -257,6 +264,39 @@ const Categories = () => {
             </p>
           </div>
         ) : (
+          catView === 'grid' ? (
+            <div className="vc-grid">
+              {paginated.map((cat) => {
+                const color = resolveColor(cat);
+                return (
+                  <div key={cat.ROWID} className="vc-card" style={{ borderTop: `3px solid ${color}` }}>
+                    <div className="vc-head">
+                      <div className="vc-ico" style={{ background: color + '22', color, border: `2px solid ${color}55` }}>
+                        {cat.name.charAt(0).toUpperCase()}
+                      </div>
+                      <div className="vc-title">
+                        <div className="vc-name" style={{ color }}>{cat.name}</div>
+                      </div>
+                    </div>
+                    <div className="vc-body">
+                      <div className="vc-row">
+                        <span className="vc-label">Created by</span>
+                        <span className="vc-val">{cat.created_by_name || '—'}</span>
+                      </div>
+                      <div className="vc-row">
+                        <span className="vc-label">Created</span>
+                        <span className="vc-val">{cat.created_time ? new Date(cat.created_time).toLocaleDateString() : '—'}</span>
+                      </div>
+                    </div>
+                    <div className="vc-foot">
+                      <button className="icon-btn" onClick={() => openEdit(cat)} title="Edit"><RiEditLine size={15} /></button>
+                      <button className="icon-btn danger" onClick={() => setDeleteId(cat.ROWID)} title="Delete"><RiDeleteBinLine size={15} /></button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
           <div className="table-wrap">
             <table className="data-table">
               <thead>
@@ -346,6 +386,7 @@ const Categories = () => {
               </tbody>
             </table>
           </div>
+          )
         )}
 
         {/* ── Pagination ── */}
@@ -388,9 +429,7 @@ const Categories = () => {
                 <RiPriceTag3Line size={16} style={{ marginRight: 6, verticalAlign: 'middle' }} />
                 {editItem ? 'Edit Category' : 'Add Category'}
               </h2>
-              <button className="modal-close" onClick={() => setShowModal(false)}>
-                <RiCloseLine size={16} />
-              </button>
+              <CloseButton onClick={() => setShowModal(false)} />
             </div>
 
             <div className="modal-body">
@@ -515,9 +554,7 @@ const Categories = () => {
           <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">Delete Category</h2>
-              <button className="modal-close" onClick={() => setDeleteId(null)}>
-                <RiCloseLine size={16} />
-              </button>
+              <CloseButton onClick={() => setDeleteId(null)} />
             </div>
             <div className="modal-body">
               {deleteTarget && (() => {

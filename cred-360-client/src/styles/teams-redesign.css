@@ -1,0 +1,221 @@
+/* Teams — list page and the inside of a team. Wave banners + accent-toned cards.
+   Colours come from theme / tone tokens, so every light and dark palette works. */
+
+/* ── shared wave art ── */
+.tm-wave { position: absolute; left: 0; bottom: 0; width: 100%; height: 55%; pointer-events: none; }
+.tm-wave path { fill: var(--tc, var(--clay, var(--primary))); }
+.tm-wave-1 { opacity: .10; }
+.tm-wave-2 { opacity: .07; height: 42%; }
+
+.tm-emblem {
+  width: 52px; height: 52px; border-radius: 17px; display: grid; place-items: center; flex-shrink: 0;
+  font-size: 22px; font-weight: 800; background: var(--tc); color: var(--bg-primary);
+  box-shadow: 0 0 0 4px var(--bg-secondary);
+}
+.tm-emblem-lg { width: 68px; height: 68px; border-radius: 22px; font-size: 28px; }
+
+/* wave art is clipped by its own wrapper, never the bar itself */
+.tm-wave-clip { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
+
+/* ── list top bar: slim, one row ── */
+.tm-hero {
+  position: relative; z-index: 5; flex-shrink: 0; margin-bottom: 14px; padding: 12px 18px; /* overflow stays visible so the sort menu can open */
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px;
+  border-radius: 18px; border: 1px solid var(--border);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--clay, var(--primary)) 14%, var(--bg-secondary)) 0%, var(--bg-secondary) 55%);
+}
+.tm-hero .tm-wave { height: 60%; }
+.tm-hero .tm-wave path { fill: var(--clay, var(--primary)); }
+.tm-hero .tm-wave-1 { opacity: .06; }
+.tm-hero .tm-wave-2 { opacity: .04; }
+.tm-hero-top { position: relative; display: flex; align-items: center; gap: 16px; flex: 1 1 320px; min-width: 0; }
+.tm-eyebrow { display: none; }
+.tm-hero-text { min-width: 0; }
+.tm-hero .page-title { margin: 0; font-size: 20px; line-height: 1.2; }
+.tm-hero .page-subtitle { margin: 1px 0 0; font-size: 12px; }
+.tm-stats { display: flex; gap: 6px; flex-wrap: wrap; }
+.tm-stat {
+  display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; padding: 4px 11px; border-radius: 999px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent); border: 0;
+}
+.tm-stat b { display: inline; font-size: 13px; line-height: 1; font-weight: 700; color: var(--text-primary); }
+.tm-stat span { font-size: 11.5px; color: var(--text-secondary); }
+.tm-toolbar { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; }
+.tm-toolbar .search-box.team-search { width: 230px; max-width: 100%; margin: 0; flex: none; }
+
+/* ── team cards (compact) ── */
+.tm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
+.tm-card {
+  position: relative; display: flex; flex-direction: column; overflow: hidden; cursor: pointer;
+  border-radius: 18px; background: var(--bg-secondary); border: 1px solid var(--border);
+  transition: transform .2s ease, border-color .2s ease;
+}
+.tm-card:hover { transform: translateY(-2px); border-color: var(--tc); }
+.tm-card-cap {
+  position: relative; height: 46px; overflow: visible;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--tc) 26%, var(--bg-secondary)), var(--tcbg));
+}
+.tm-card-cap .tm-wave { height: 85%; }
+.tm-card-cap .tm-emblem { position: absolute; left: 14px; bottom: -18px; z-index: 2; width: 38px; height: 38px; border-radius: 12px; font-size: 17px; box-shadow: 0 0 0 3px var(--bg-secondary); }
+.tm-card-status { position: absolute; top: 9px; right: 11px; z-index: 2; display: flex; align-items: center; gap: 8px; }
+.tm-card-body { display: flex; flex-direction: column; gap: 3px; flex: 1; padding: 24px 16px 12px; }
+.tm-card-name { font-size: 15px; font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
+.tm-card-desc {
+  font-size: 12px; line-height: 1.4; color: var(--text-secondary);
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+}
+.tm-card-footer { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-top: 9px; border-top: 1px dashed var(--border); }
+.tm-card-footer .team-member-count { font-size: 11.5px; color: var(--text-secondary); white-space: nowrap; }
+.tm-card-actions { margin-left: auto; display: flex; gap: 3px; opacity: 0; transform: translateX(4px); transition: opacity .2s ease, transform .2s ease; }
+.tm-card:hover .tm-card-actions, .tm-card:focus-within .tm-card-actions { opacity: 1; transform: none; }
+.tm-card-inactive { opacity: .68; }
+.tm-card-inactive .tm-card-cap { filter: grayscale(.7); }
+
+/* no nested scrolling: the page itself scrolls (only the chat keeps its own message scroll) */
+.team-body.flow { flex: none; min-height: auto; overflow: visible; padding: 0; margin: 0; }
+
+/* ── inside a team: slim bar ── */
+.tm-in-hero {
+  position: relative; overflow: hidden; flex-shrink: 0; margin-bottom: 12px; padding: 12px 16px 10px;
+  border-radius: 18px; border: 1px solid var(--border);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--tc) 14%, var(--bg-secondary)) 0%, var(--bg-secondary) 55%);
+}
+.tm-in-hero .tm-wave { height: 60%; }
+.tm-in-hero .tm-wave-1 { opacity: .06; }
+.tm-in-hero .tm-wave-2 { opacity: .04; }
+.tm-in-top { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.tm-in-id { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 320px; }
+.tm-in-id .tm-emblem { box-shadow: none; }
+.tm-emblem-lg { width: 42px; height: 42px; border-radius: 13px; font-size: 18px; }
+.tm-in-text { min-width: 0; }
+.tm-in-text .breadcrumb { margin: 0; font-size: 11.5px; line-height: 1.2; }
+.tm-in-text .page-title { margin: 1px 0 0; font-size: 18px; line-height: 1.2; overflow-wrap: anywhere; }
+.tm-in-text .page-subtitle { display: none; }
+.tm-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 5px 0 0; }
+.tm-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  color: var(--text-secondary); background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+.tm-chip-on { color: var(--tone-green); background: var(--tone-green-bg); }
+.tm-chip-off { color: var(--tone-red); background: var(--tone-red-bg); }
+.tm-in-hero .pw-tabs, html .tm-in-hero .pw-tabs.st { position: relative; margin: 8px 0 0; max-width: 100%; overflow-x: auto; }
+.tm-in-add { padding: 7px 14px; font-size: 13px; }
+
+/* member cards */
+.tm-members { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; padding: 6px; }
+.tm-member { display: flex; flex-direction: column; gap: 14px; padding: 16px; border-radius: 20px; background: var(--bg-primary); border: 1px solid var(--border); transition: border-color .2s ease, transform .2s ease; }
+.tm-member:hover { border-color: var(--border-hover, var(--border)); transform: translateY(-2px); }
+.tm-member.self { border-color: color-mix(in srgb, var(--clay, var(--primary)) 55%, transparent); }
+.tm-member-top { display: flex; align-items: center; gap: 12px; }
+.tm-member-id { flex: 1; min-width: 0; }
+.tm-member-name { font-size: 14.5px; font-weight: 650; color: var(--text-primary); overflow-wrap: anywhere; }
+.tm-member-mail { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.tm-you { font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--clay, var(--primary)); color: var(--on-clay, #fff); }
+.tm-member-perms { padding-top: 12px; border-top: 1px dashed var(--border); }
+.tm-member-perms-label { display: block; margin-bottom: 8px; font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--text-secondary); }
+
+/* tables / folders / chat panels inside a team share the same softer surface */
+.team-page .team-body > .card { border-radius: 24px; background: var(--bg-secondary); border: 1px solid var(--border); }
+.team-page .team-chat.wa { border-radius: 24px; overflow: hidden; border: 1px solid var(--border); }
+
+/* ── responsive ── */
+@media (max-width: 640px) {
+  .tm-hero, .tm-in-hero { padding: 12px 14px; border-radius: 16px; }
+  .tm-toolbar .search-box.team-search { width: 100%; }
+  .tm-toolbar > * { flex: 1 1 auto; }
+  .tm-grid { grid-template-columns: 1fr; }
+  .tm-card-actions { opacity: 1; transform: none; }
+  .tm-in-top { flex-direction: column; align-items: stretch; }
+  .tm-in-id, .tm-hero-top { flex: 0 0 auto; }
+  .tm-stats { display: none; }
+  .tm-in-add { width: 100%; justify-content: center; }
+  .tm-members { grid-template-columns: 1fr; }
+}
+@media (hover: none) { .tm-card-actions { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .tm-card, .tm-member { transition: none; } }
+
+/* ── Team page: left panel (team card, tabs, members with online status) + content on the right ── */
+.tm-side-members { display: none; }
+.tm-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted, #8d8b82); }
+.tm-dot.online { background: var(--tone-green); }
+@media (min-width: 901px) {
+  .team-page.tm-split { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 14px; align-items: start; }
+  .tm-split .tm-in-hero {
+    margin: 0; display: flex; flex-direction: column; min-height: 420px; padding: 16px;
+    position: sticky; top: 80px; height: calc(100vh - 108px);
+  }
+  .tm-split .tm-in-top { flex-direction: column; align-items: stretch; gap: 10px; }
+  .tm-split .tm-in-id { flex: 0 0 auto; align-items: flex-start; }
+  .tm-split .tm-in-hero .pw-tabs, html .tm-split .tm-in-hero .pw-tabs.st { flex-direction: column; align-items: stretch; width: 100%; margin: 12px 0 0; overflow: visible; }
+  .tm-split .tm-in-hero .pw-tab { justify-content: flex-start; width: 100%; }
+  .tm-split .tm-in-hero .tm-wave { height: 90px; }
+  .tm-split .team-body { min-width: 0; }
+
+  .tm-split .tm-side-members { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); overflow-y: auto; }
+  .tm-side-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--text-secondary); }
+  .tm-side-online { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--tone-green); }
+  .tm-side-member { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 12px; }
+  .tm-side-member:hover { background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
+  .tm-side-ava { position: relative; flex-shrink: 0; }
+  .tm-side-ava .tm-dot { position: absolute; right: -1px; bottom: -1px; width: 11px; height: 11px; border: 2px solid var(--bg-secondary); box-sizing: border-box; }
+  .tm-side-id { min-width: 0; }
+  .tm-side-name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tm-side-name em { font-style: normal; font-weight: 500; color: var(--text-secondary); }
+  .tm-side-status { font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tm-side-status.online { color: var(--tone-green); font-weight: 600; }
+
+  /* chat: fixed full height (its messages scroll), left panel stretches with it */
+  .team-page.tm-chat-mode { align-items: stretch; }
+  .tm-chat-mode .tm-in-hero { position: static; height: auto; }
+  .tm-chat-mode .team-body { height: 100%; margin: 0; padding: 0; min-height: 0; }
+  .team-page.tm-chat-mode .team-chat.wa { height: 100%; }
+}
+
+/* ── Teams: row (list) view ── */
+.tm-rows { display: flex; flex-direction: column; gap: 10px; }
+.tm-row {
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 16px;
+  padding: 12px 16px 12px 14px; cursor: pointer; border-radius: 16px; background: var(--bg-secondary); border: 1px solid var(--border);
+  border-left: 4px solid var(--tc); transition: border-color .18s ease, background .18s ease;
+}
+.tm-row:hover { border-color: var(--tc); background: color-mix(in srgb, var(--tc) 6%, var(--bg-secondary)); }
+.tm-emblem-row { width: 40px; height: 40px; border-radius: 13px; font-size: 17px; box-shadow: none; }
+.tm-row-main { min-width: 0; }
+.tm-row-main .tm-card-desc { -webkit-line-clamp: 1; }
+.tm-row-people { display: flex; align-items: center; gap: 10px; }
+.tm-row-people .team-member-count { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.tm-row-status { display: flex; align-items: center; }
+.tm-row-actions { display: flex; gap: 4px; }
+@media (max-width: 900px) {
+  .tm-row { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 10px; }
+  .tm-row-people { grid-column: 2; grid-row: 2; }
+  .tm-row-status { grid-column: 3; grid-row: 1; }
+  .tm-row-actions { grid-column: 3; grid-row: 2; justify-content: flex-end; }
+}
+@media (max-width: 560px) {
+  .tm-row-main .tm-card-desc { display: none; }
+  .tm-row-people .team-member-count { display: none; }
+}
+
+.tm-toolbar .vt { flex: 0 0 auto; }
+
+/* Team detail, side panel (wide screens): keep the header and tabs compact so the member list
+   gets the height. The count chips repeat the tab counts, so only the status chip stays, and the
+   four tabs sit in a 2 x 2 grid with short labels ("Passwords", "Folders"). */
+@media (min-width: 901px) {
+  .tm-split .tm-chip-count { display: none; }
+  .tm-split .tm-chips { margin-top: 6px; }
+  .tm-split .tm-tab-pre { display: none; }
+  .tm-split .tm-in-hero .pw-tabs, html .tm-split .tm-in-hero .pw-tabs.st {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 12px 0 0;
+  }
+  .tm-split .tm-in-hero .pw-tab {
+    min-width: 0; height: 34px; padding: 0 7px; gap: 5px;
+    font-size: 12px; white-space: nowrap;
+  }
+  .tm-split .tm-in-hero .pw-tab svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .tm-split .tm-in-hero .pw-tab .pw-tab-count { min-width: 0; padding: 0 5px; font-size: 10.5px; }
+  .tm-split .tm-in-hero .pw-tab > span:not(.pw-tab-count) { overflow: hidden; text-overflow: ellipsis; }
+  .tm-split .tm-in-hero .pw-tab .pw-tab-count { margin-left: auto; }
+  .tm-split .tm-side-members { margin-top: 12px; padding-top: 10px; }
+}

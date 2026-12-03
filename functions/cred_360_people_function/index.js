@@ -13,11 +13,23 @@ const initApp = (req) => {
 
 const { encrypt, decrypt } = require('shared-utils/encryption');
 
+const { applySecurity, rateLimit } = require('shared-utils/security');
 const app = express();
-app.use(express.json());
+applySecurity(app);
+app.use(express.json({ limit: '256kb' }));
+
+// Team-scoped reads (members, shared passwords/folders) are for that team's members and for
+// people who manage every team. Deny by default.
+async function canSeeTeam(catalystApp, user, teamId) {
+  if (can(user, 'teams.manage_all')) return true;
+  const rows = await catalystApp.zcql().executeZCQLQuery(
+    `SELECT ROWID FROM TeamMembers WHERE team_id = '${teamId}' AND user_id = '${user.user_id}' LIMIT 1`
+  ).catch(() => []);
+  return rows.length > 0;
+}
 
 const { ROLE_MAP, ROLE_ID_MAP, INVITE_ROLE_ID_MAP, APP_URL } = require('shared-utils/constants');
-const { getCurrentUser, now, logActivity, mapBy, pushNotification, notify, displayName, escapeLike, appRole, isAdmin: isAdminUser, getAllUsersCached, getProfileImageRowsCached, invalidateDirectory, selectAll } = require('shared-utils/helpers');
+const { getCurrentUser, now, logActivity, mapBy, pushNotification, notify, displayName, escapeLike, appRole, isAdmin: isAdminUser, getAllUsersCached, getProfileImagesCached, getProfileImageRowsCached, invalidateDirectory, selectAll } = require('shared-utils/helpers');
 const { permList, shareIsActive } = require('shared-utils/permissions');
 const { ROLES, ROLE_INFO, PERMISSIONS, ROLE_PERMISSIONS, ASSIGNABLE_ROLES, roleOf, can, canAssignRole } = require('shared-utils/roles');
 
@@ -65,16 +77,13 @@ app.get('/api/users', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
-    const [allUsers, imgRows] = await Promise.all([
-      catalystApp.userManagement().getAllUsers(),
-      catalystApp.zcql().executeZCQLQuery(`SELECT user_id,profile_image FROM Users`).catch(() => []),
+    // The 20s directory cache (cleared by every user write on this instance) instead of two full
+    // reads per call. `?fresh=1` (the page's Refresh button) reads the live directory.
+    if (req.query.fresh === '1') invalidateDirectory();
+    const [allUsers, profileImages] = await Promise.all([
+      getAllUsersCached(catalystApp),
+      getProfileImagesCached(catalystApp),
     ]);
-
-    const profileImages = {};
-    imgRows.forEach(r => {
-      const u = r.Users || r;
-      if (u.user_id && u.profile_image) profileImages[u.user_id] = u.profile_image;
-    });
 
     res.json({ success: true, data: allUsers.map(u => formatUser(u, profileImages)) });
   } catch(e) {
@@ -365,11 +374,22 @@ app.get('/api/teams', async (req, res) => {
     const zcql     = catalystApp.zcql();
     const userRole = ROLE_MAP[user.role_details?.role_name] || 'Employee';
 
-    const [teamRows, memberRows, allUsers, imgRows] = await Promise.all([
-      zcql.executeZCQLQuery(`SELECT * FROM Teams ORDER BY ROWID DESC`),
-      userRole !== 'Admin'
-        ? zcql.executeZCQLQuery(`SELECT team_id FROM TeamMembers WHERE user_id = '${user.user_id}'`)
-        : Promise.resolve([]),
+    // Admins: every team, paged past 300. Everyone else: only their own teams, read by id, so a
+    // non-admin never loads (or loses past row 300) the whole Teams table.
+    const loadTeams = async () => {
+      if (userRole === 'Admin') return { teamRows: await selectAll(zcql, 'SELECT * FROM Teams ORDER BY ROWID DESC'), memberRows: [] };
+      const memberRows = await selectAll(zcql, `SELECT team_id FROM TeamMembers WHERE user_id = '${user.user_id}' ORDER BY ROWID`);
+      const ids = [...new Set(memberRows.map(r => String((r.TeamMembers || r).team_id)))].filter(id => /^\d{1,20}$/.test(id));
+      const parts = [];
+      for (let i = 0; i < ids.length; i += 200) {
+        parts.push(zcql.executeZCQLQuery(`SELECT * FROM Teams WHERE ROWID IN (${ids.slice(i, i + 200).join(',')}) ORDER BY ROWID DESC`));
+      }
+      const teamRows = (await Promise.all(parts)).flat()
+        .sort((a, b) => String((b.Teams || b).ROWID).localeCompare(String((a.Teams || a).ROWID), undefined, { numeric: true }));
+      return { teamRows, memberRows };
+    };
+    const [{ teamRows, memberRows }, allUsers, imgRows] = await Promise.all([
+      loadTeams(),
       getAllUsersCached(catalystApp),
       getProfileImageRowsCached(catalystApp),
     ]);
@@ -580,6 +600,10 @@ app.get('/api/teams/:id/members', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
+    if (!(await canSeeTeam(catalystApp, user, req.params.id))) {
+      return res.status(403).json({ success: false, error: 'You are not a member of this team' });
+    }
+
     const zcql = catalystApp.zcql();
     const [memberRows, allUsers, imgRows] = await Promise.all([
       zcql.executeZCQLQuery(`SELECT * FROM TeamMembers WHERE team_id = '${req.params.id}'`),
@@ -769,16 +793,31 @@ app.put('/api/teams/:id/toggle-active', async (req, res) => {
 
 // ── TEAM SHARED PASSWORDS / FOLDERS ──────────────────────────────────────────
 
+// Rows whose `column` is in `ids`: id lists in batches of 200, each paged past ZCQL's 300-row cap.
+const selectIn = (zcql, table, column, ids, cols = '*') => {
+  const clean = [...new Set(ids.map(String))].filter(id => /^\d{1,20}$/.test(id));
+  const parts = [];
+  for (let i = 0; i < clean.length; i += 200) {
+    const list = clean.slice(i, i + 200).join(',');
+    parts.push(selectAll(zcql, `SELECT ${cols} FROM ${table} WHERE ${column} IN (${list}) ORDER BY ROWID`).catch(() => []));
+  }
+  return Promise.all(parts).then(p => p.flat());
+};
+
 app.get('/api/teams/:id/shared-passwords', async (req, res) => {
   try {
     const catalystApp = initApp(req);
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
+    if (!(await canSeeTeam(catalystApp, user, req.params.id))) {
+      return res.status(403).json({ success: false, error: 'You are not a member of this team' });
+    }
+
     const zcql = catalystApp.zcql();
 
-    const shareRows = await zcql.executeZCQLQuery(
-      `SELECT * FROM PasswordShares WHERE shared_with = '${req.params.id}' AND share_type = 'team'`
+    const shareRows = await selectAll(zcql,
+      `SELECT * FROM PasswordShares WHERE shared_with = '${req.params.id}' AND share_type = 'team' ORDER BY ROWID`
     );
     const activeShares = shareRows
       .map(r => r.PasswordShares || r)
@@ -788,7 +827,7 @@ app.get('/api/teams/:id/shared-passwords', async (req, res) => {
 
     const pwIds = [...new Set(activeShares.map(s => s.password_id))];
     const [allPwRows, allUsers, imgRows] = await Promise.all([
-      zcql.executeZCQLQuery(`SELECT * FROM Passwords WHERE ROWID IN (${pwIds.join(',')})`).catch(() => []),
+      selectIn(zcql, 'Passwords', 'ROWID', pwIds),
       getAllUsersCached(catalystApp),
       getProfileImageRowsCached(catalystApp),
     ]);
@@ -809,7 +848,7 @@ app.get('/api/teams/:id/shared-passwords', async (req, res) => {
 			return {
 			share_id: share.ROWID, password_id: pw.ROWID, folder_id: pw.folder_id || '',
 			expiry: share.expiry, permissions: pwInactive ? [] : permList(share), name: pw.name, category: pw.category,
-			username: pw.username, password: pwInactive ? null : decrypt(pw.password),
+			username: pw.username, password: null, has_password: !!pw.password, // secret via POST /api/passwords/:id/reveal
 			url: pw.url, notes: pwInactive ? null : pw.notes,
 			is_active: !pwInactive,
 			shared_by_name: sharer ? (`${sharer.first_name || ''} ${sharer.last_name || ''}`.trim() || sharer.email_id) : 'Unknown',
@@ -833,8 +872,11 @@ app.get('/api/teams/:teamId/shared-folders', async (req, res) => {
     const zcql  = catalystApp.zcql();
     const now2  = new Date();
     const teamId = String(req.params.teamId);
+    if (!(await canSeeTeam(catalystApp, user, teamId))) {
+      return res.status(403).json({ success: false, error: 'You are not a member of this team' });
+    }
 
-    const shareRows = await zcql.executeZCQLQuery(
+    const shareRows = await selectAll(zcql,
       `SELECT * FROM PasswordShares WHERE share_type = 'folder' AND shared_with = '${teamId}' ORDER BY ROWID DESC`
     ).catch(() => []);
 
@@ -846,8 +888,8 @@ app.get('/api/teams/:teamId/shared-folders', async (req, res) => {
 
     const folderIds = [...new Set(relevantShares.map(s => s.password_id))];
     const [allFolderRows, allPwRows, allUsers, imgRows] = await Promise.all([
-      zcql.executeZCQLQuery(`SELECT * FROM Folders WHERE ROWID IN (${folderIds.join(',')})`).catch(() => []),
-      zcql.executeZCQLQuery(`SELECT * FROM Passwords WHERE folder_id IN (${folderIds.join(',')})`).catch(() => []),
+      selectIn(zcql, 'Folders', 'ROWID', folderIds),
+      selectIn(zcql, 'Passwords', 'folder_id', folderIds),
       getAllUsersCached(catalystApp),
       getProfileImageRowsCached(catalystApp),
     ]);
@@ -867,7 +909,7 @@ app.get('/api/teams/:teamId/shared-folders', async (req, res) => {
 		const pwInactive = pw.is_active === false || pw.is_active === 'false';
 		folderPwMap[String(pw.folder_id)].push({
 			...pw,
-			password: pwInactive ? null : decrypt(pw.password),
+			password: null, has_password: !!pw.password, // secret via POST /api/passwords/:id/reveal
 			notes: pwInactive ? null : pw.notes,
 		});
 	}
@@ -926,25 +968,27 @@ app.get('/api/notifications', async (req, res) => {
     const iso = (ms) => new Date(Date.now() + ms).toISOString().slice(0, 19).replace('T', ' ');
     const DAY = 86_400_000;
 
-    const teamRows = await zcql.executeZCQLQuery(`SELECT team_id FROM TeamMembers WHERE user_id = '${me}'`).catch(() => []);
-    const teamIds = teamRows.map(r => String((r.TeamMembers || r).team_id));
-    const teamIn = teamIds.length ? `, ${teamIds.map(id => `'${id}'`).join(',')}` : '';
-
     const soft = (label) => (e) => { console.log('notifications query failed [' + label + ']:', e.message); return []; };
-    const [eventRows, pwRows, shareRows] = await Promise.all([
-      // my notifications (one row per recipient, so read state is mine alone)
-      zcql.executeZCQLQuery(
-        `SELECT ROWID, type, message, is_read, created_time FROM Notification WHERE user_id = '${me}' ORDER BY created_time DESC LIMIT 150`
-      ).catch(soft('events')),
-      // my passwords that expire within a week (or lapsed in the last month)
-      zcql.executeZCQLQuery(
-        `SELECT ROWID, name, expiry_date FROM Passwords WHERE owner_id = '${me}' AND expiry_date >= '${iso(-30 * DAY)}' AND expiry_date < '${iso(7 * DAY)}'`
-      ).catch(soft('passwords')),
-      // shares I received (directly or via a team) or created that run out within 3 days
-      zcql.executeZCQLQuery(
-        `SELECT ROWID, password_id, share_type, shared_with, expiry, created_by FROM PasswordShares WHERE expiry >= '${nowStr}' AND expiry < '${iso(3 * DAY)}' AND (shared_with IN ('${String(user.email_id).replace(/'/g, "''")}'${teamIn}) OR created_by = '${me}')`
-      ).catch(soft('shares')),
-    ]);
+    // Only the shares query needs my team ids, so the other two start straight away (one round trip
+    // fewer on every bell refresh).
+    // my notifications (one row per recipient, so read state is mine alone)
+    const eventsP = zcql.executeZCQLQuery(
+      `SELECT ROWID, type, message, is_read, created_time FROM Notification WHERE user_id = '${me}' ORDER BY created_time DESC LIMIT 150`
+    ).catch(soft('events'));
+    // my passwords that expire within a week (or lapsed in the last month)
+    const pwP = zcql.executeZCQLQuery(
+      `SELECT ROWID, name, expiry_date FROM Passwords WHERE owner_id = '${me}' AND expiry_date >= '${iso(-30 * DAY)}' AND expiry_date < '${iso(7 * DAY)}'`
+    ).catch(soft('passwords'));
+    const sharesP = zcql.executeZCQLQuery(`SELECT team_id FROM TeamMembers WHERE user_id = '${me}'`).catch(() => [])
+      .then((teamRows) => {
+        const teamIds = teamRows.map(r => String((r.TeamMembers || r).team_id)).filter(id => /^\d{1,20}$/.test(id));
+        const teamIn = teamIds.length ? `, ${teamIds.map(id => `'${id}'`).join(',')}` : '';
+        // shares I received (directly or via a team) or created that run out within 3 days
+        return zcql.executeZCQLQuery(
+          `SELECT ROWID, password_id, share_type, shared_with, expiry, created_by FROM PasswordShares WHERE expiry >= '${nowStr}' AND expiry < '${iso(3 * DAY)}' AND (shared_with IN ('${String(user.email_id).replace(/'/g, "''")}'${teamIn}) OR created_by = '${me}')`
+        );
+      }).catch(soft('shares'));
+    const [eventRows, pwRows, shareRows] = await Promise.all([eventsP, pwP, sharesP]);
 
     const notifications = [];
 
@@ -1147,19 +1191,25 @@ app.post('/api/activity-logs/bulk-delete', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
-    const { ids } = req.body;
-    if (!Array.isArray(ids) || ids.length === 0) {
+    const raw = req.body?.ids;
+    if (!Array.isArray(raw) || raw.length === 0) {
       return res.status(400).json({ success: false, error: 'No ids provided' });
+    }
+    // Bounded and digits only: ids go into a query and a bulk delete.
+    const ids = [...new Set(raw.map(String))];
+    if (ids.length > 300 || !ids.every(id => /^\d{1,20}$/.test(id))) {
+      return res.status(400).json({ success: false, error: 'Send up to 300 valid log ids' });
     }
 
     const isAdmin = isAdminUser(user);
     const table = catalystApp.datastore().table('ActivityLogs');
 
     if (!isAdmin) {
-      // Ownership check — a non-admin can only delete their own log rows
-      const rows = await Promise.all(ids.map(id => table.getRow(id).catch(() => null)));
-      const unauthorized = rows.some(r => !r || r.user_email !== user.email_id);
-      if (unauthorized) {
+      // Ownership check in one query: a non-admin can only delete their own log rows.
+      const own = await catalystApp.zcql().executeZCQLQuery(
+        `SELECT ROWID FROM ActivityLogs WHERE user_email = '${escapeLike(user.email_id)}' AND ROWID IN (${ids.join(',')})`
+      ).catch(() => null);
+      if (!own || own.length !== ids.length) {
         return res.status(403).json({ success: false, error: 'Cannot delete logs you do not own' });
       }
     }
@@ -1180,13 +1230,15 @@ app.get('/api/activity-logs/analytics', async (req, res) => {
 
     const isAdmin = isAdminUser(user);
 
-    let query = `SELECT * FROM ActivityLogs`;
+    // Only the three columns the charts use, paged past ZCQL's 300-row cap (up to the latest 6,000
+    // entries; was a hard 300, so totals and charts quietly covered only the last 300 actions).
+    let query = `SELECT action, user_email, created_time FROM ActivityLogs`;
     if (!isAdmin) {
-      query += ` WHERE user_email = '${user.email_id}'`;
+      query += ` WHERE user_email = '${escapeLike(user.email_id)}'`;
     }
-    query += ` ORDER BY ROWID DESC LIMIT 300`; // ← was 1000, ZCQL max is 300
+    query += ` ORDER BY ROWID DESC`;
 
-    const rows = (await catalystApp.zcql().executeZCQLQuery(query)).map(r => r.ActivityLogs || r);
+    const rows = (await selectAll(catalystApp.zcql(), query)).map(r => r.ActivityLogs || r);
 
     const byUser = {};
     const byAction = {};
@@ -1198,11 +1250,17 @@ app.get('/api/activity-logs/analytics', async (req, res) => {
       byAction[a] = (byAction[a] || 0) + 1;
     }
 
+    // Event times (UTC) so the client can draw activity over time in the viewer's own timezone.
+    const events = rows
+      .filter(l => l.created_time)
+      .map(l => ({ t: String(l.created_time), a: String(l.action || '').toLowerCase() }));
+
     res.json({
       success: true,
       totalLogs: rows.length,
       byUser: Object.entries(byUser).map(([email, count]) => ({ email, count })).sort((a, b) => b.count - a.count),
       byAction: Object.entries(byAction).map(([action, count]) => ({ action, count })).sort((a, b) => b.count - a.count),
+      events,
       isAdmin,
       currentUserEmail: user.email_id,
     });

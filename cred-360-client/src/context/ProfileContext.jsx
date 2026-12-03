@@ -1,15 +1,21 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import axios from '../services/api';
+import { useAuth } from './AuthContext';
 
 const ProfileContext = createContext(null);
 const API = '/server/cred_360_function';
 
 export const ProfileProvider = ({ children }) => {
   const [profileImageUrl, setProfileImageUrl] = useState(null);
+  const { user } = useAuth() || {};
+  const userId = user?.user_id;
 
+  // Only once someone is signed in (no failing request on the login screen), and again if the
+  // signed-in user changes.
   useEffect(() => {
-    fetchProfile();
-  }, []);
+    if (userId) fetchProfile(); else setProfileImageUrl(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   const fetchProfile = async () => {
     try {

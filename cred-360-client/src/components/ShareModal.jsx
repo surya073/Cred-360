@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from '../services/api';
 import Toast, { useToast } from './Toast';
+import { useAuth } from '../context/AuthContext';
 import {
   RiUserLine, RiTeamLine, RiGlobalLine,
   RiTimeLine, RiLockPasswordLine, RiMailLine,
   RiShareLine, RiCloseLine, RiAddLine,
   RiCheckLine, RiDeleteBinLine, RiShieldCheckLine,
 } from 'react-icons/ri';
+import ExternalShareResult from './ExternalShareResult';
+import CloseButton from './CloseButton';
 
 const API          = '/server/cred_360_function';
 const API_EXTRAS   = '/server/cred_360_extras_function';
@@ -17,6 +20,7 @@ const EXPIRY_OPTIONS = [
   { label: '40 minutes', minutes: 40       },
   { label: '1 hour',     minutes: 60       },
   { label: '1 day',      minutes: 1440     },
+  { label: '7 days',     minutes: 10080    },
   { label: 'Custom',     minutes: 'custom' },
   { label: 'Never',      minutes: 'never'  },
 ];
@@ -46,7 +50,7 @@ const TagSelect = ({ options, selected, onChange, placeholder, valueKey, labelKe
   }, []);
 
   const filtered = options.filter(o =>
-    (o[labelKey] || '').toLowerCase().includes(query.toLowerCase()) &&
+    `${o[labelKey] || ''} ${o.email || ''}`.toLowerCase().includes(query.trim().toLowerCase()) &&
     !selected.find(s => s[valueKey] === o[valueKey])
   );
 
@@ -316,7 +320,7 @@ const AlreadySharedList = ({ shares, shareType, users, teams, onRevoke, revoking
                     <span className="badge" style={{ fontSize: 9, padding: '1px 6px', background: 'var(--success-bg)', color: 'var(--success)' }}>Edit</span>
                   )}
                   {(share.permissions || []).includes('delete') && (
-                    <span className="badge" style={{ fontSize: 9, padding: '1px 6px', background: '#fef2f2', color: 'var(--danger)' }}>Delete</span>
+                    <span className="badge" style={{ fontSize: 9, padding: '1px 6px', background: 'var(--tone-red-bg)', color: 'var(--tone-red)' }}>Delete</span>
                   )}
                   {sharedAt && (
                     <span className="badge already-shared-date-badge">
@@ -335,7 +339,7 @@ const AlreadySharedList = ({ shares, shareType, users, teams, onRevoke, revoking
 };
 
 // ── Expiry fields — shared across tabs ───────────────────────────────────────
-const ExpiryFields = ({ expiryOption, setExpiryOption, customMinutes, setCustomMinutes, label }) => (
+const ExpiryFields = ({ expiryOption, setExpiryOption, customMinutes, setCustomMinutes, label, external = false }) => (
   <>
     <div className="form-group" style={{ marginBottom: 14 }}>
       <label className="form-label">
@@ -343,7 +347,7 @@ const ExpiryFields = ({ expiryOption, setExpiryOption, customMinutes, setCustomM
         {label || 'Access expires in'}
       </label>
       <select className="form-input" value={expiryOption} onChange={e => setExpiryOption(e.target.value)}>
-        {EXPIRY_OPTIONS.map(o => <option key={o.minutes} value={o.minutes}>{o.label}</option>)}
+        {EXPIRY_OPTIONS.filter(o => !(external && o.minutes === 'never')).map(o => <option key={o.minutes} value={o.minutes}>{o.label}</option>)}
       </select>
     </div>
     {expiryOption === 'custom' && (
@@ -359,6 +363,8 @@ const ExpiryFields = ({ expiryOption, setExpiryOption, customMinutes, setCustomM
 // ── Main ShareModal ───────────────────────────────────────────────────────────
 const ShareModal = ({ password, onClose }) => {
   const { toasts, removeToast, toast } = useToast();
+  const { user: me } = useAuth();
+  const myEmail = String(me?.email_id || '').toLowerCase();
 
   const [shareType, setShareType]         = useState('user');
   const [users, setUsers]                 = useState([]);
@@ -376,22 +382,25 @@ const ShareModal = ({ password, onClose }) => {
   const [clientEmails, setClientEmails]   = useState([]);
   const [description, setDescription]     = useState('');
   const [externalContacts, setExternalContacts] = useState([]);
-  const [generatedPassphrase, setGeneratedPassphrase] = useState('');
+  const [extResults, setExtResults] = useState([]);
   const [sharedCount, setSharedCount]     = useState(0);
   const [showSuccess, setShowSuccess]     = useState(false);
-  const [copiedPassphrase, setCopiedPassphrase] = useState(false);
 
   // ── Single fetch on mount: users + teams + existing shares ──
   useEffect(() => {
     const init = async () => {
       setLoadingInit(true);
       try {
-        const [uRes, tRes, sRes, eRes] = await Promise.all([
+        // allSettled: one slow or failing list must not blank the whole window.
+        const settled = await Promise.allSettled([
           axios.get(`${API_PEOPLES}/api/users`),
           axios.get(`${API_PEOPLES}/api/teams`),
           axios.get(`${API}/api/shares/my`),
           axios.get(`${API_EXTRAS}/api/external-users?view=mine`),
         ]);
+        const empty = { data: { success: false } };
+        const [uRes, tRes, sRes, eRes] = settled.map(r => (r.status === 'fulfilled' ? r.value : empty));
+        if (settled.some(r => r.status === 'rejected')) toast.error('Some share details could not be loaded');
         if (uRes.data.success) setUsers(uRes.data.data || []);
         if (tRes.data.success) setTeams(tRes.data.data || []);
         if (sRes.data.success) {
@@ -482,15 +491,15 @@ const ShareModal = ({ password, onClose }) => {
     setSharing(true);
     try {
       const expiry = getExpiryDate();
-      const responses = await Promise.all(
-        clientEmails.map(email =>
-          axios.post(`${API}/api/shares/external`, {
-            password_id: password.ROWID, client_email: email, description, expiry, permissions,
-          })
-        )
+      const settled = await Promise.allSettled(
+        clientEmails.map(email => axios.post(`${API}/api/shares/external`, { password_id: password.ROWID, client_email: email, description, expiry, permissions }))
       );
-      // Append to local existing shares
-     const newShares = clientEmails.map((email, i) => ({
+      const results = settled.map((r, i) => (r.status === 'fulfilled'
+        ? { email: clientEmails[i].trim().toLowerCase(), ok: true, ...r.value.data }
+        : { email: clientEmails[i], ok: false, error: r.reason?.response?.data?.error || r.reason?.message }));
+      const responses = settled.map(r => (r.status === 'fulfilled' ? r.value : null));
+      // Append the successful ones to the local list
+     const newShares = clientEmails.filter((_, i) => results[i].ok).map((email, i) => ({
         ROWID:       responses[i]?.data?.token || Date.now() + i,
         password_id: password.ROWID,
         shared_with: email,
@@ -501,8 +510,8 @@ const ShareModal = ({ password, onClose }) => {
         created_time: new Date().toISOString().slice(0, 19).replace('T', ' '),
       }));
       setExistingShares(prev => [...prev, ...newShares]);
-      setGeneratedPassphrase(responses[0]?.data?.passphrase || '');
-      setSharedCount(clientEmails.length);
+      setExtResults(results);
+      setSharedCount(results.filter(r => r.ok).length);
       setClientEmails([]);
       setPermissions([]);
       setShowSuccess(true);
@@ -514,7 +523,9 @@ const ShareModal = ({ password, onClose }) => {
     }
   };
 
-  const userOptions = users.map(u => ({ ROWID: u.ROWID, label: u.name || u.email, email: u.email, value: u.email }));
+  const userOptions = users
+    .filter(u => !myEmail || String(u.email || '').toLowerCase() !== myEmail)
+    .map(u => ({ ROWID: u.ROWID, label: u.name || u.email, email: u.email, value: u.email }));
   const teamOptions = teams.map(t => ({ ROWID: t.ROWID, label: t.name, value: t.ROWID }));
   const tabs = [
     { id: 'user',     label: 'User',     icon: <RiUserLine size={15} />   },
@@ -547,7 +558,7 @@ const ShareModal = ({ password, onClose }) => {
                 )}
               </p>
             </div>
-            <button className="modal-close" onClick={onClose}><RiCloseLine size={16} /></button>
+            <CloseButton onClick={onClose} />
           </div>
 
           <div className="modal-body">
@@ -703,10 +714,10 @@ const ShareModal = ({ password, onClose }) => {
                     <PermissionCheckboxes permissions={permissions} onChange={setPermissions} />
                     <ExpiryFields expiryOption={expiryOption} setExpiryOption={setExpiryOption}
                       customMinutes={customMinutes} setCustomMinutes={setCustomMinutes}
-                      label="Link expires in" />
+                      label="Link expires in" external />
                     <div className="share-info-box">
                       <RiMailLine size={14} />
-                      Each client gets a separate email with unique passphrase
+                      Each recipient gets a link by e-mail. You will see their passphrase next, to send separately.
                     </div>
                   </>
                 )}
@@ -726,63 +737,8 @@ const ShareModal = ({ password, onClose }) => {
         </div>
       </div>
 
-      {/* ── Success modal ── */}
       {showSuccess && (
-        <div className="modal-overlay" onClick={() => setShowSuccess(false)}>
-          <div className="modal modal-sm" onClick={e => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2 className="modal-title">Password Shared Successfully</h2>
-              <button className="modal-close" onClick={() => setShowSuccess(false)}>✕</button>
-            </div>
-            <div className="modal-body">
-              <div style={{ textAlign: 'center', padding: '8px 0 20px' }}>
-                <div style={{
-                  width: 56, height: 56, borderRadius: '50%',
-                  background: 'var(--success-bg)', color: 'var(--success)',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  margin: '0 auto 14px', fontSize: 26,
-                }}>✓</div>
-                <p style={{ fontSize: 14, color: 'var(--text-secondary)', marginBottom: 4 }}>
-                  Email sent to <strong style={{ color: 'var(--text-primary)' }}>
-                    {sharedCount} recipient{sharedCount > 1 ? 's' : ''}
-                  </strong>
-                </p>
-                {sharedCount > 1 && (
-                  <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    Each recipient received a unique passphrase
-                  </p>
-                )}
-              </div>
-              <div style={{
-                background: 'var(--primary-light)', border: '2px solid var(--primary)',
-                borderRadius: 'var(--radius-lg)', padding: '20px', textAlign: 'center', marginBottom: 14,
-              }}>
-                <p style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: 10 }}>
-                  {sharedCount > 1 ? 'Sample Passphrase (first recipient)' : 'Generated Passphrase'}
-                </p>
-                <div style={{ fontSize: 22, fontWeight: 700, color: 'var(--primary)', letterSpacing: '3px', fontFamily: 'monospace', marginBottom: 14 }}>
-                  {generatedPassphrase}
-                </div>
-                <button className="btn btn-primary" style={{ fontSize: 13 }}
-                  onClick={() => {
-                    navigator.clipboard.writeText(generatedPassphrase);
-                    setCopiedPassphrase(true);
-                    setTimeout(() => setCopiedPassphrase(false), 2000);
-                  }}>
-                  {copiedPassphrase ? '✓ Copied!' : 'Copy Passphrase'}
-                </button>
-              </div>
-              <div className="share-info-box">
-                <RiMailLine size={14} />
-                Passphrases are included in each client's email
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-primary" style={{ width: '100%', justifyContent: 'center' }}
-                onClick={() => setShowSuccess(false)}>Done</button>
-            </div>
-          </div>
-        </div>
+        <ExternalShareResult results={extResults} kind="password" onClose={() => setShowSuccess(false)} />
       )}
     </>
   );

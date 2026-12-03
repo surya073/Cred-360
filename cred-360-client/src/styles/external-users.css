@@ -678,7 +678,7 @@
 .eu-timeline-title { font-size: 13px; font-weight: 500; }
 .eu-timeline-meta { font-size: 11px; display: flex; gap: 6px; align-items: center; margin-top: 2px; }
 .eu-perm-badge { font-size: 9px; padding: 1px 6px; background: var(--success-bg); color: var(--success); }
-.eu-perm-badge.eu-perm-danger { background: #fef2f2; color: var(--danger); }
+.eu-perm-badge.eu-perm-danger { background: var(--tone-red-bg); color: var(--tone-red); }
 
 .eu-org-toggle {
   display: flex;
@@ -733,3 +733,7 @@
 .eu-toggle-switch.on::after {
   transform: translateX(16px);
 }
+/* Card (grid) view: space between the cards and the box around them. The table view keeps
+   filling the box edge to edge. */
+.eu-table-wrap > .vc-grid { padding: 16px; }
+@media (max-width: 640px) { .eu-table-wrap > .vc-grid { padding: 12px; } }

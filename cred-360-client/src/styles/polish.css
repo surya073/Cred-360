@@ -177,3 +177,16 @@ html { scroll-behavior: smooth; }
     scroll-behavior: auto !important;
   }
 }
+
+/* Phones: the navbar ran 25px past a 390px screen (avatar clipped), and the two left
+   separators sat next to each other once the breadcrumb was hidden. The record-count tag
+   repeats the page's own stats, so it goes too. */
+@media (max-width: 600px) {
+  nav.navbar .navbar-left .navbar-sep,
+  nav.navbar .navbar-left .navbar-ctx-tag { display: none; }
+  nav.navbar .navbar-left { flex-shrink: 0; }
+  nav.navbar .navbar-right { flex: 1 1 auto; min-width: 0; gap: 8px; justify-content: flex-end; }
+  nav.navbar .navbar-right > .navbar-search-pill { flex: 1 1 auto; min-width: 0; }
+  nav.navbar .navbar-right > * { flex-shrink: 0; }
+  nav.navbar .navbar-right > .navbar-search-pill { flex-shrink: 1; }
+}

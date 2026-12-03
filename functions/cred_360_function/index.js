@@ -15,13 +15,41 @@ const initApp = (req) => {
 const crypto     = require('crypto');
 const fs         = require('fs');
 const fileUpload = require('express-fileupload');
+const storage    = require('./storage');
 const { encrypt, decrypt } = require('shared-utils/encryption');
 
-console.log('ENV CHECK — key present:', !!process.env.ENCRYPTION_KEY, 'length:', process.env.ENCRYPTION_KEY?.length);
+const { applySecurity, isId, clip, isEmail, toUtcStamp, rateLimit } = require('shared-utils/security');
+
+if (!process.env.ENCRYPTION_KEY || process.env.ENCRYPTION_KEY.length !== 64) {
+  console.log('ENCRYPTION_KEY is missing or malformed: password encryption will fail');
+}
 
 const app = express();
-app.use(express.json());
-app.use(fileUpload({ useTempFiles: true, tempFileDir: '/tmp/', createParentPath: true }));
+applySecurity(app);
+app.use(express.json({ limit: '256kb' }));
+app.use(fileUpload({ useTempFiles: true, tempFileDir: '/tmp/', createParentPath: true, limits: { fileSize: 10 * 1024 * 1024 }, abortOnLimit: true }));
+
+// Dashboard answers are cached per session for a few seconds: the page reads and decrypts every
+// password the user owns, so repeated opens/refreshes within the window cost one computation.
+// Any write (POST/PUT/PATCH/DELETE) handled by this instance clears the cache.
+const dashCache = new Map(); // session key -> { exp, body }
+const DASH_TTL_MS = 20 * 1000;
+app.use((req, res, next) => {
+  if (req.method !== 'GET') { dashCache.clear(); return next(); }
+  if (req.path !== '/api/dashboard') return next();
+  const key = require('crypto').createHash('sha1').update(`${req.headers.cookie || ''}|${req.headers.authorization || ''}`).digest('hex');
+  const hit = dashCache.get(key);
+  if (hit && hit.exp > Date.now()) return res.json(hit.body);
+  const send = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode === 200 && body && body.success) {
+      if (dashCache.size > 500) dashCache.clear();
+      dashCache.set(key, { exp: Date.now() + DASH_TTL_MS, body });
+    }
+    return send(body);
+  };
+  next();
+});
 
 const { APP_URL, PROFILE_FOLDER_ID, FROM_EMAIL, ROLE_MAP, ROLE_ID_MAP, INVITE_ROLE_ID_MAP } = require('shared-utils/constants');
 const emailTpl = require('shared-utils/emailTemplates');
@@ -82,7 +110,61 @@ const notifyShareOwner = (catalystApp, share, event_type, title, details, refNam
 };
 const { getCurrentUser, now, logActivity, checkStrength, mapBy, escapeLike, extractDomain, upsertExternalUser, isExternalUserBlocked, pushNotification, notify, displayName, getAllUsersCached, getProfileImageRowsCached, invalidateDirectory, selectAll } = require('shared-utils/helpers');
 const { can, roleOf } = require('shared-utils/roles');
-const { permList, shareIsActive, getUserTeamIds, getDescendantFolderIds, userCanOnPassword, userCanOnFolder, validateExternalShare, checkRateLimit, recordFailedAttempt, clearAttempts } = require('shared-utils/permissions');
+const { permList, shareIsActive, getUserTeamIds, getDescendantFolderIds, userCanOnPassword, userCanOnFolder, validateExternalShare, checkRateLimit, recordFailedAttempt, clearAttempts, hashPassphrase, verifyPassphrase } = require('shared-utils/permissions');
+
+// ── Secret handling ──────────────────────────────────────────────────────────
+// List endpoints never carry decrypted passwords. They return `password: null`, plus `strength`
+// for the badge. The secret is released one at a time by POST /api/passwords/:id/reveal, which
+// checks access and writes an audit entry. That keeps plaintext out of bulk responses, browser
+// memory and any cached copy.
+const withoutSecret = (p) => {
+  const { password, ...rest } = p; // eslint-disable-line no-unused-vars
+  return { ...rest, password: null, has_password: !!password };
+};
+const withStrength = (p) => ({ ...withoutSecret(p), strength: checkStrength(decrypt(p.password)) });
+
+// Split a list into batches (bulk writes and IN (...) lists stay within Data Store limits).
+const chunk = (arr, size) => {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+};
+
+const PW_LIMITS = { name: 200, username: 300, password: 2000, url: 1000, notes: 5000, category: 100, web_account: 300 };
+
+// Check (and normalise) password fields from a create/update body. Returns { error } or { fields }.
+// `partial`: on update an empty password means "keep the current one".
+async function readPasswordBody(catalystApp, user, body, { partial = false } = {}) {
+  const name = clip(body.name, PW_LIMITS.name);
+  if (!name) return { error: 'Name is required' };
+  const pass = body.password == null ? '' : String(body.password);
+  if (!partial && !pass) return { error: 'Password is required' };
+  if (pass.length > PW_LIMITS.password) return { error: `Password is too long (max ${PW_LIMITS.password} characters)` };
+  const url = clip(body.url, PW_LIMITS.url);
+  if (url && !/^(https?:\/\/|[a-z0-9.-]+\.[a-z]{2,})/i.test(url)) return { error: 'URL must be a web address' };
+  const folderId = body.folder_id ? String(body.folder_id) : '';
+  if (folderId) {
+    if (!isId(folderId)) return { error: 'Invalid folder' };
+    const fRows = await catalystApp.zcql().executeZCQLQuery(`SELECT ROWID, owner_id, is_active FROM Folders WHERE ROWID = ${folderId}`).catch(() => []);
+    const folder = fRows[0] ? (fRows[0].Folders || fRows[0]) : null;
+    if (!folder) return { error: 'Folder not found' };
+    if (!(await userCanOnFolder(catalystApp, user, folder, 'edit'))) return { error: 'You cannot add passwords to that folder', status: 403 };
+  }
+  const expiry = body.expiry_date ? toUtcStamp(body.expiry_date) : null;
+  if (body.expiry_date && !expiry) return { error: 'Invalid expiry date' };
+  const fields = {
+    name,
+    category:    clip(body.category, PW_LIMITS.category) || 'General',
+    username:    clip(body.username, PW_LIMITS.username),
+    url,
+    notes:       String(body.notes ?? '').slice(0, PW_LIMITS.notes),
+    folder_id:   folderId,
+    web_account: clip(body.web_account, PW_LIMITS.web_account),
+    expiry_date: expiry,
+  };
+  if (pass) fields.password = encrypt(pass);
+  return { fields };
+}
 
 // ── AUTH ──────────────────────────────────────────────────────────────────────
 
@@ -146,6 +228,24 @@ app.put('/api/profile/update', async (req, res) => {
   }
 });
 
+// ── FILE STORE → STRATUS MIGRATION (Admin only, one-off) ─────────────────────
+// Copies the old File Store folders into Stratus under the same ids. Idempotent and time-boxed:
+// call it again while it answers `complete: false`.
+app.post('/api/admin/storage/migrate', async (req, res) => {
+  try {
+    const catalystApp = initApp(req);
+    const user = await getCurrentUser(req, catalystApp);
+    if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+    if (roleOf(user) !== 'Admin') return res.status(403).json({ success: false, error: 'Admins only' });
+    const report = await storage.migrateLegacy(catalystApp.__admin, { deadline: Date.now() + 20000 });
+    logActivity(catalystApp, { action: 'Storage migrated', user_id: user.user_id, user_email: user.email_id, password_id: '', details: 'Copied File Store files to Stratus' });
+    res.json({ success: true, ...report });
+  } catch (e) {
+    console.log('storage migrate error:', e.message);
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
 // ── PROFILE IMAGE ─────────────────────────────────────────────────────────────
 
 app.post('/api/profile/upload', async (req, res) => {
@@ -155,14 +255,14 @@ app.post('/api/profile/upload', async (req, res) => {
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
     if (!req.files?.file) return res.status(400).json({ success: false, error: 'No file uploaded' });
 
+    if (req.files.file.size > 5 * 1024 * 1024) return res.status(413).json({ success: false, error: 'Image must be 5 MB or smaller' });
+
     const zcql = catalystApp.zcql();
 
+    // Stored in Stratus (storage.js, area `profile`) with the admin scope.
     const [existingResult, uploadResult] = await Promise.allSettled([
-      zcql.executeZCQLQuery(`SELECT * FROM Users WHERE user_id = '${user.user_id}'`),
-      catalystApp.filestore().folder(PROFILE_FOLDER_ID).uploadFile({
-        code: fs.createReadStream(req.files.file.tempFilePath),
-        name: `profile_${user.user_id}_${Date.now()}.${req.files.file.name.split('.').pop()}`,
-      }),
+      zcql.executeZCQLQuery(`SELECT ROWID, profile_image FROM Users WHERE user_id = '${user.user_id}'`),
+      storage.put(catalystApp.__admin, 'profile', fs.readFileSync(req.files.file.tempFilePath)),
     ]);
 
     const existingRow = existingResult.status === 'fulfilled' && existingResult.value?.length > 0
@@ -170,19 +270,14 @@ app.post('/api/profile/upload', async (req, res) => {
       : null;
 
     if (uploadResult.status === 'rejected') throw uploadResult.reason;
-    const uploaded  = uploadResult.value;
-    const newFileId = String(
-      uploaded.id || uploaded.file_id ||
-      uploaded.file_details?.id || uploaded.file_details?.file_id
-    );
+    const newFileId = String(uploadResult.value);
 
     const oldFileId = existingRow?.profile_image;
-    const folder    = catalystApp.filestore().folder(PROFILE_FOLDER_ID);
     const table     = catalystApp.datastore().table('Users');
 
     await Promise.allSettled([
-      oldFileId && oldFileId !== newFileId
-        ? folder.deleteFile(oldFileId).catch(e => console.log('Old file delete failed:', e.message))
+      oldFileId && oldFileId !== newFileId && /^[0-9]+$/.test(String(oldFileId))
+        ? storage.remove(catalystApp.__admin, 'profile', String(oldFileId)).catch(e => console.log('Old file delete failed:', e.message))
         : Promise.resolve(),
       existingRow
         ? table.updateRow({ ROWID: existingRow.ROWID, profile_image: newFileId })
@@ -205,8 +300,15 @@ app.post('/api/profile/upload', async (req, res) => {
 app.get('/api/profile/image/:fileId', async (req, res) => {
   try {
     const catalystApp = initApp(req);
-    const fileData    = await catalystApp.filestore().folder(PROFILE_FOLDER_ID).downloadFile(req.params.fileId);
-    const buffer      = Buffer.isBuffer(fileData) ? fileData : Buffer.from(fileData.data || fileData);
+    const user        = await getCurrentUser(req, catalystApp);
+    if (!user) return res.status(401).json({ error: 'Not authenticated' });
+    let buffer;
+    try {
+      buffer = await storage.get(catalystApp.__admin, 'profile', req.params.fileId);
+    } catch (e) {
+      if (e.notFound) return res.status(404).json({ error: 'Image not found' });
+      throw e;
+    }
 
     let contentType = 'image/jpeg';
     if (buffer[0] === 0x89 && buffer[1] === 0x50) contentType = 'image/png';
@@ -214,7 +316,7 @@ app.get('/api/profile/image/:fileId', async (req, res) => {
     else if (buffer[0] === 0x52 && buffer[1] === 0x49) contentType = 'image/webp';
 
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
     res.send(buffer);
   } catch(e) {
     res.status(500).json({ error: e.message });
@@ -327,11 +429,9 @@ app.get('/api/dashboard', async (req, res) => {
 
     // Decrypt each password exactly once; reused for the recent-passwords payload below.
     const strengthById = new Map();
-    const plainById    = new Map();
     allPasswords.forEach(p => {
       const plain = decrypt(p.password);
       const s     = checkStrength(plain);
-      plainById.set(p.ROWID, plain);
       strengthById.set(p.ROWID, s);
       if (s === 'strong') strong++;
       else if (s === 'moderate') moderate++;
@@ -399,7 +499,7 @@ app.get('/api/dashboard', async (req, res) => {
         totalUsers,
         passwordDelta,
       },
-      recentPasswords: recentPasswords.map(p => ({ ...p, password: plainById.get(p.ROWID), strength: strengthById.get(p.ROWID) })),
+      recentPasswords: recentPasswords.map(p => ({ ...withoutSecret(p), strength: strengthById.get(p.ROWID) })),
       monthlyData,
       shareTypeData,
       healthData: { score: healthScore, strong, moderate, weak },
@@ -421,11 +521,13 @@ app.get('/api/categories', async (req, res) => {
 
     const userRole = ROLE_MAP[user.role_details?.role_name] || 'Employee';
 
+    // Non-admins only ever see their own categories, so only those are read. Paged past 300 rows.
+    const isAdminRole = userRole === 'Admin';
     const [rows, allUsers] = await Promise.all([
-      catalystApp.zcql().executeZCQLQuery(
-        `SELECT ROWID, name, color, icon, created_time, created_by FROM Categories ORDER BY name ASC`
+      selectAll(catalystApp.zcql(),
+        `SELECT ROWID, name, color, icon, created_time, created_by FROM Categories${isAdminRole ? '' : ` WHERE created_by = '${user.user_id}'`} ORDER BY name ASC`
       ),
-      getAllUsersCached(catalystApp),
+      getAllUsersCached(catalystApp).catch(() => []),
     ]);
 
     const userMap = {};
@@ -461,9 +563,9 @@ app.post('/api/categories', async (req, res) => {
 
     try {
       const row = await catalystApp.datastore().table('Categories').insertRow({
-        name:         name.trim(),
-        color:        color || '#7c3aed',
-        icon:         icon  || 'tag',
+        name:         clip(name, 60),
+        color:        /^#[0-9a-f]{3,8}$/i.test(String(color || '')) ? color : '#7c3aed',
+        icon:         clip(icon, 40) || 'tag',
         created_by:   user.user_id,
         created_time: now(),
       });
@@ -493,11 +595,18 @@ app.put('/api/categories/:id', async (req, res) => {
     const { name, color, icon } = req.body;
     if (!name?.trim()) return res.status(400).json({ success: false, error: 'Category name is required' });
 
+    const catRows = await catalystApp.zcql().executeZCQLQuery(`SELECT ROWID, created_by FROM Categories WHERE ROWID = ${req.params.id}`).catch(() => []);
+    const cat = catRows[0] ? (catRows[0].Categories || catRows[0]) : null;
+    if (!cat) return res.status(404).json({ success: false, error: 'Category not found' });
+    if (String(cat.created_by) !== String(user.user_id) && roleOf(user) !== 'Admin') {
+      return res.status(403).json({ success: false, error: 'You can only change categories you created' });
+    }
+
     const row = await catalystApp.datastore().table('Categories').updateRow({
       ROWID: req.params.id,
-      name:  name.trim(),
-      color: color || '#7c3aed',
-      icon:  icon  || 'tag',
+      name:  clip(name, 60),
+      color: /^#[0-9a-f]{3,8}$/i.test(String(color || '')) ? color : '#7c3aed',
+      icon:  clip(icon, 40) || 'tag',
     });
     res.json({ success: true, data: row });
   } catch (e) {
@@ -510,6 +619,13 @@ app.delete('/api/categories/:id', async (req, res) => {
     const catalystApp = initApp(req);
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+
+    const catRows = await catalystApp.zcql().executeZCQLQuery(`SELECT ROWID, created_by FROM Categories WHERE ROWID = ${req.params.id}`).catch(() => []);
+    const cat = catRows[0] ? (catRows[0].Categories || catRows[0]) : null;
+    if (!cat) return res.status(404).json({ success: false, error: 'Category not found' });
+    if (String(cat.created_by) !== String(user.user_id) && roleOf(user) !== 'Admin') {
+      return res.status(403).json({ success: false, error: 'You can only change categories you created' });
+    }
 
     const zcql = catalystApp.zcql();
     const inUse = await zcql.executeZCQLQuery(
@@ -544,10 +660,11 @@ app.get('/api/passwords', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
-    const rows = await catalystApp.zcql().executeZCQLQuery(
+    // paged: a vault with more than 300 passwords would otherwise be cut off silently
+    const rows = await selectAll(catalystApp.zcql(),
       `SELECT * FROM Passwords WHERE owner_id = '${user.user_id}' ORDER BY ROWID DESC`
     );
-    const data = rows.map(r => r.Passwords || r).map(p => ({ ...p, password: decrypt(p.password) }));
+    const data = rows.map(r => r.Passwords || r).map(withStrength);
     res.json({ success: true, data });
   } catch(e) {
     res.status(500).json({ success: false, error: e.message });
@@ -560,26 +677,23 @@ app.post('/api/passwords', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
+    if (!can(user, 'passwords.create')) return res.status(403).json({ success: false, error: 'Your role cannot create passwords' });
+
+    const { fields, error, status } = await readPasswordBody(catalystApp, user, req.body || {});
+    if (error) return res.status(status || 400).json({ success: false, error });
+
     const row = await catalystApp.datastore().table('Passwords').insertRow({
-      name:         req.body.name,
-      category:     req.body.category || 'General',
-      username:     req.body.username || '',
-      password:     encrypt(req.body.password),
-      url:          req.body.url || '',
-      notes:        req.body.notes || '',
-      folder_id:    req.body.folder_id || '',
-      web_account:  req.body.web_account || '',
+      ...fields,
       owner_id:     user.user_id,
       created_time: now(),
-      expiry_date:  req.body.expiry_date || null,
     });
 
     logActivity(catalystApp, {
       action: 'Password created', user_id: user.user_id, user_email: user.email_id,
-      password_id: String(row.ROWID), details: `Created password: ${req.body.name}`,
+      password_id: String(row.ROWID), details: `Created password: ${fields.name}`,
     });
 
-    res.json({ success: true, data: row });
+    res.json({ success: true, data: withoutSecret(row) });
   } catch(e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -601,28 +715,253 @@ app.put('/api/passwords/:id', async (req, res) => {
       return res.status(403).json({ success: false, error: 'You do not have edit access to this password' });
     }
 
-    const row = await catalystApp.datastore().table('Passwords').updateRow({
-      ROWID:       req.params.id,
-      name:        req.body.name,
-      category:    req.body.category || 'General',
-      username:    req.body.username || '',
-      password:    encrypt(req.body.password),
-      url:         req.body.url || '',
-      notes:       req.body.notes || '',
-      folder_id:   req.body.folder_id || '',
-      web_account: req.body.web_account || '',
-      expiry_date: req.body.expiry_date || null,
-    });
+    // Empty password = keep the current one (edit forms no longer receive the secret).
+    // Only the owner may move a password between folders; for anyone else the folder is left as is.
+    const isOwner = String(pwRow.owner_id) === String(user.user_id);
+    const body = { ...(req.body || {}) };
+    if (!isOwner) body.folder_id = '';
+    const { fields, error, status } = await readPasswordBody(catalystApp, user, body, { partial: true });
+    if (error) return res.status(status || 400).json({ success: false, error });
+    if (!isOwner) fields.folder_id = pwRow.folder_id || '';
+
+    const row = await catalystApp.datastore().table('Passwords').updateRow({ ROWID: req.params.id, ...fields });
 
     logActivity(catalystApp, {
       action: 'Password updated', user_id: user.user_id, user_email: user.email_id,
-      password_id: req.params.id, details: `Updated password: ${req.body.name}`,
+      password_id: req.params.id, details: `Updated password: ${fields.name}${fields.password ? ' (secret changed)' : ''}`,
     });
-    const notify_to = await notifyPasswordStakeholders(catalystApp, user, pwRow, 'password_updated', 'Password updated', `${displayName(user)} updated "${req.body.name}"`);
+    const notify_to = await notifyPasswordStakeholders(catalystApp, user, pwRow, 'password_updated', 'Password updated', `${displayName(user)} updated "${fields.name}"`);
 
-    res.json({ success: true, data: row, notify_to });
+    res.json({ success: true, data: withoutSecret(row), notify_to });
   } catch(e) {
     res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// CSV export of the caller's OWN vault: { secrets: { [ROWID]: plaintext } }. Owner-only by query,
+// rate-limited, and always audited because it releases every secret at once.
+app.post('/api/passwords/export', async (req, res) => {
+  try {
+    const catalystApp = initApp(req);
+    const user = await getCurrentUser(req, catalystApp);
+    if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+    if (!rateLimit(`export:${user.user_id}`, 5, 60 * 60 * 1000)) {
+      return res.status(429).json({ success: false, error: 'Export limit reached. Try again later.' });
+    }
+    const rows = await selectAll(catalystApp.zcql(), `SELECT ROWID, password FROM Passwords WHERE owner_id = '${user.user_id}' ORDER BY ROWID`);
+    const secrets = {};
+    rows.map(r => r.Passwords || r).forEach(p => { secrets[p.ROWID] = decrypt(p.password); });
+    logActivity(catalystApp, {
+      action: 'Vault exported', user_id: user.user_id, user_email: user.email_id, password_id: '',
+      details: `${displayName(user)} exported ${rows.length} password${rows.length === 1 ? '' : 's'} to CSV`,
+    });
+    res.json({ success: true, secrets });
+  } catch (e) {
+    console.log('export error:', e.message);
+    res.status(500).json({ success: false, error: 'Export failed' });
+  }
+});
+
+// Release one password's secret to someone allowed to view it (owner, direct/team share, folder
+// share). Every release is written to the audit log; `purpose` says whether it was shown or copied.
+// Remove the share rows that point at deleted items so no stale grant (or external link) survives.
+// password_id holds a password id for user/team/external shares and a folder id for folder shares.
+async function purgeShares(catalystApp, { passwordIds = [], folderIds = [] }) {
+  const zcql = catalystApp.zcql();
+  const run = async (ids, types) => {
+    const clean = ids.map(String).filter(isId);
+    for (let i = 0; i < clean.length; i += 50) {
+      const list = clean.slice(i, i + 50).map(x => `'${x}'`).join(',');
+      await zcql.executeZCQLQuery(`DELETE FROM PasswordShares WHERE password_id IN (${list}) AND share_type IN (${types})`)
+        .catch(e => console.log('purgeShares:', e.message));
+    }
+  };
+  await run(passwordIds, "'user','team','external'");
+  await run(folderIds, "'folder','external_folder'");
+}
+
+app.post('/api/passwords/:id/reveal', async (req, res) => {
+  try {
+    const catalystApp = initApp(req);
+    const user = await getCurrentUser(req, catalystApp);
+    if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+    if (!rateLimit(`reveal:${user.user_id}`, 60, 60 * 1000)) {
+      return res.status(429).json({ success: false, error: 'Too many requests. Wait a minute and try again.' });
+    }
+
+    const rows = await catalystApp.zcql().executeZCQLQuery(
+      `SELECT ROWID, name, password, owner_id, folder_id, is_active FROM Passwords WHERE ROWID = ${req.params.id}`
+    ).catch(() => []);
+    const pwRow = rows[0] ? (rows[0].Passwords || rows[0]) : null;
+    if (!pwRow) return res.status(404).json({ success: false, error: 'Password not found' });
+    if (!(await userCanOnPassword(catalystApp, user, pwRow, 'view'))) {
+      return res.status(403).json({ success: false, error: 'You do not have access to this password' });
+    }
+
+    const purpose = req.body?.purpose === 'copy' ? 'copied' : 'viewed';
+    if (String(pwRow.owner_id) !== String(user.user_id)) {
+      // Owners looking at their own vault are not audited (too noisy); everyone else is.
+      logActivity(catalystApp, {
+        action: purpose === 'copied' ? 'Shared password copied' : 'Shared password viewed',
+        user_id: user.user_id, user_email: user.email_id, password_id: String(pwRow.ROWID),
+        details: `${displayName(user)} ${purpose} "${pwRow.name}"`,
+      });
+    }
+    res.json({ success: true, password: decrypt(pwRow.password) });
+  } catch(e) {
+    console.log('reveal error:', e.message);
+    res.status(500).json({ success: false, error: 'Could not reveal this password' });
+  }
+});
+
+// ── FAVOURITES ───────────────────────────────────────────────────────────────
+// One PasswordFavorites row (user_id, password_id, created_time) per starred password, per user.
+// Reads and writes go through the admin scope (ordinary roles have no permissions on this table)
+// and are always filtered to the signed-in user, so nobody can see or change someone else's stars.
+const FAV_LIMIT = 200;
+
+async function favoriteRows(catalystApp, userId) {
+  const rows = await catalystApp.__admin.zcql().executeZCQLQuery(
+    `SELECT ROWID, password_id FROM PasswordFavorites WHERE user_id = '${userId}' LIMIT ${FAV_LIMIT}`
+  ).catch(() => []);
+  return rows.map(r => r.PasswordFavorites || r);
+}
+
+// Starred passwords the user can still open (a revoked share drops out), without secrets.
+app.get('/api/passwords/favorites', async (req, res) => {
+  try {
+    const catalystApp = initApp(req);
+    const user = await getCurrentUser(req, catalystApp);
+    if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+
+    const favs = await favoriteRows(catalystApp, user.user_id);
+    const ids = [...new Set(favs.map(f => String(f.password_id)).filter(isId))];
+    if (!ids.length) return res.json({ success: true, ids: [], data: [] });
+
+    const rows = await catalystApp.__admin.zcql().executeZCQLQuery(
+      `SELECT * FROM Passwords WHERE ROWID IN (${ids.join(',')})`
+    ).catch(() => []);
+    // Owned rows need no check; the rest are checked in parallel (not one after another).
+    const list = rows.map(r => r.Passwords || r);
+    const allowed = await Promise.all(list.map(p => (String(p.owner_id) === String(user.user_id)
+      ? true
+      : userCanOnPassword(catalystApp, user, p, 'view').catch(() => false))));
+    const data = list.filter((p, i) => allowed[i])
+      .map(p => ({ ...withStrength(p), is_owner: String(p.owner_id) === String(user.user_id) }));
+    res.json({ success: true, ids: data.map(p => String(p.ROWID)), data });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// Star or unstar. Starring needs view access; unstarring is always allowed (it only touches your own row).
+app.put('/api/passwords/:id/favorite', async (req, res) => {
+  try {
+    const catalystApp = initApp(req);
+    const user = await getCurrentUser(req, catalystApp);
+    if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+    const favorite = req.body?.favorite === true;
+    const allMine = await favoriteRows(catalystApp, user.user_id);
+    const mine = allMine.filter(f => String(f.password_id) === req.params.id);
+    const table = catalystApp.__admin.datastore().table('PasswordFavorites');
+
+    if (!favorite) {
+      if (mine.length) await table.deleteRows(mine.map(f => f.ROWID));
+      return res.json({ success: true, favorite: false });
+    }
+
+    const rows = await catalystApp.zcql().executeZCQLQuery(
+      `SELECT ROWID, owner_id, folder_id, is_active FROM Passwords WHERE ROWID = ${req.params.id}`
+    ).catch(() => []);
+    const pwRow = rows[0] ? (rows[0].Passwords || rows[0]) : null;
+    if (!pwRow) return res.status(404).json({ success: false, error: 'Password not found' });
+    if (!(await userCanOnPassword(catalystApp, user, pwRow, 'view'))) {
+      return res.status(403).json({ success: false, error: 'You do not have access to this password' });
+    }
+    if (!mine.length) {
+      if (allMine.length >= FAV_LIMIT) {
+        return res.status(400).json({ success: false, error: `You can star up to ${FAV_LIMIT} passwords` });
+      }
+      await table.insertRow({ user_id: String(user.user_id), password_id: req.params.id, created_time: now() });
+    }
+    res.json({ success: true, favorite: true });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// ── BREACH CHECK ─────────────────────────────────────────────────────────────
+// Checks the user's own passwords against Have I Been Pwned's Pwned Passwords range API using
+// k-anonymity: only the first 5 hex characters of each SHA-1 hash leave the server, the full hash
+// and the password never do. Returns breach counts by password id; nothing is stored.
+const HIBP_RANGE = 'https://api.pwnedpasswords.com/range/';
+
+async function pwnedSuffixes(prefix) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(HIBP_RANGE + prefix, {
+      headers: { 'Add-Padding': 'true', 'User-Agent': 'CRED360-breach-check' },
+      signal: ctl.signal,
+    });
+    if (!r.ok) throw new Error(`HIBP ${r.status}`);
+    const out = new Map();
+    for (const line of (await r.text()).split('\n')) {
+      const [suffix, count] = line.trim().split(':');
+      const n = parseInt(count, 10);
+      if (suffix && n > 0) out.set(suffix.toUpperCase(), n); // padding rows have a count of 0
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.post('/api/passwords/breach-check', async (req, res) => {
+  try {
+    const catalystApp = initApp(req);
+    const user = await getCurrentUser(req, catalystApp);
+    if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+    if (!rateLimit(`breach:${user.user_id}`, 5, 10 * 60 * 1000)) {
+      return res.status(429).json({ success: false, error: 'Breach check was run recently. Try again in a few minutes.' });
+    }
+
+    const rows = await catalystApp.zcql().executeZCQLQuery(
+      `SELECT ROWID, password FROM Passwords WHERE owner_id = '${user.user_id}'`
+    );
+    const byPrefix = new Map(); // prefix -> [{ id, suffix }]
+    let checked = 0;
+    for (const p of rows.map(r => r.Passwords || r)) {
+      const plain = decrypt(p.password);
+      if (!plain) continue;
+      checked += 1;
+      const hash = crypto.createHash('sha1').update(plain, 'utf8').digest('hex').toUpperCase();
+      const prefix = hash.slice(0, 5);
+      if (!byPrefix.has(prefix)) byPrefix.set(prefix, []);
+      byPrefix.get(prefix).push({ id: String(p.ROWID), suffix: hash.slice(5) });
+    }
+
+    const breached = {};
+    const prefixes = [...byPrefix.keys()];
+    for (let i = 0; i < prefixes.length; i += 6) { // a few requests at a time
+      const batch = prefixes.slice(i, i + 6);
+      const results = await Promise.all(batch.map(pwnedSuffixes));
+      batch.forEach((prefix, k) => {
+        for (const { id, suffix } of byPrefix.get(prefix)) {
+          const n = results[k].get(suffix);
+          if (n) breached[id] = n;
+        }
+      });
+    }
+
+    res.json({ success: true, checked, breached, checked_at: new Date().toISOString() });
+  } catch (e) {
+    console.log('breach-check error:', e.message);
+    const unavailable = /HIBP|abort|fetch/i.test(e.message);
+    res.status(unavailable ? 502 : 500).json({
+      success: false,
+      error: unavailable ? 'The breach service is not reachable right now. Try again later.' : 'Breach check failed',
+    });
   }
 });
 
@@ -644,6 +983,9 @@ app.delete('/api/passwords/:id', async (req, res) => {
 
     const notify_to = await notifyPasswordStakeholders(catalystApp, user, pwRow, 'password_deleted', 'Password deleted', `${displayName(user)} deleted "${pwRow.name}"`);
     await catalystApp.datastore().table('Passwords').deleteRow(req.params.id);
+    await purgeShares(catalystApp, { passwordIds: [req.params.id] });
+    catalystApp.__admin.zcql().executeZCQLQuery(`DELETE FROM PasswordFavorites WHERE password_id = '${req.params.id}'`)
+      .catch(e => console.log('purgeFavorites:', e.message));
 
     logActivity(catalystApp, {
       action: 'Password deleted', user_id: user.user_id, user_email: user.email_id,
@@ -712,7 +1054,7 @@ app.get('/api/passwords/expiring', async (req, res) => {
       .filter(p => p.expiry_date)
       .map(p => {
         const expiryDate = new Date(p.expiry_date.replace(' ', 'T') + 'Z');
-        return { ...p, password: decrypt(p.password), diffDays: Math.ceil((expiryDate - now2) / 86_400_000), expiryDate: p.expiry_date };
+        return { ...withoutSecret(p), diffDays: Math.ceil((expiryDate - now2) / 86_400_000), expiryDate: p.expiry_date };
       })
       .sort((a, b) => a.diffDays - b.diffDays);
 
@@ -733,18 +1075,14 @@ app.get('/api/folders-with-passwords', async (req, res) => {
     const zcql = catalystApp.zcql();
 
     const [folderRows, pwRows] = await Promise.all([
-      zcql.executeZCQLQuery(
-        `SELECT * FROM Folders WHERE owner_id = '${user.user_id}' ORDER BY ROWID DESC`
-      ).catch(() => []),
-      zcql.executeZCQLQuery(
-        `SELECT * FROM Passwords WHERE owner_id = '${user.user_id}' ORDER BY ROWID DESC`
-      ).catch(() => []),
+      selectAll(zcql, `SELECT * FROM Folders WHERE owner_id = '${user.user_id}' ORDER BY ROWID DESC`).catch(() => []),
+      selectAll(zcql, `SELECT * FROM Passwords WHERE owner_id = '${user.user_id}' ORDER BY ROWID DESC`).catch(() => []),
     ]);
 
     res.json({
       success: true,
       folders:   folderRows.map(r => r.Folders  || r),
-      passwords: pwRows.map(r    => r.Passwords || r).map(p => ({ ...p, password: decrypt(p.password) })),
+      passwords: pwRows.map(r    => r.Passwords || r).map(withStrength),
     });
   } catch(e) {
     res.status(500).json({ success: false, error: e.message });
@@ -757,16 +1095,30 @@ app.post('/api/folders', async (req, res) => {
     const user = await getCurrentUser(req, catalystApp);
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
+    if (!can(user, 'folders.create')) return res.status(403).json({ success: false, error: 'Your role cannot create folders' });
+    const name = clip(req.body.name, 120);
+    if (!name) return res.status(400).json({ success: false, error: 'Folder name is required' });
+    const parentId = req.body.parent_folder_id ? String(req.body.parent_folder_id) : '';
+    if (parentId) {
+      if (!isId(parentId)) return res.status(400).json({ success: false, error: 'Invalid parent folder' });
+      const pRows = await catalystApp.zcql().executeZCQLQuery(`SELECT ROWID, owner_id, is_active FROM Folders WHERE ROWID = ${parentId}`).catch(() => []);
+      const parent = pRows[0] ? (pRows[0].Folders || pRows[0]) : null;
+      if (!parent) return res.status(404).json({ success: false, error: 'Parent folder not found' });
+      if (!(await userCanOnFolder(catalystApp, user, parent, 'edit'))) {
+        return res.status(403).json({ success: false, error: 'You cannot create folders there' });
+      }
+    }
+
     const row = await catalystApp.datastore().table('Folders').insertRow({
-      name:             req.body.name,
-      parent_folder_id: req.body.parent_folder_id || '',
+      name,
+      parent_folder_id: parentId,
       owner_id:         user.user_id,
       created_time:     now(),
     });
 
     logActivity(catalystApp, {
       action: 'Folder created', user_id: user.user_id, user_email: user.email_id,
-      password_id: String(row.ROWID), details: `Created folder: ${req.body.name}`,
+      password_id: String(row.ROWID), details: `Created folder: ${name}`,
     });
 
     res.json({ success: true, data: row });
@@ -792,11 +1144,33 @@ app.put('/api/folders/:id', async (req, res) => {
     }
 
     const oldName = folderRow.name;
+    const newName = clip(req.body.name, 120) || oldName;
+
+    // Moving a folder: owner only, never into itself or one of its own sub-folders.
+    let parentId = folderRow.parent_folder_id || '';
+    const wantParent = req.body.parent_folder_id === undefined ? parentId : String(req.body.parent_folder_id || '');
+    if (wantParent !== String(parentId)) {
+      if (String(folderRow.owner_id) !== String(user.user_id)) {
+        return res.status(403).json({ success: false, error: 'Only the owner can move this folder' });
+      }
+      if (wantParent) {
+        if (!isId(wantParent)) return res.status(400).json({ success: false, error: 'Invalid parent folder' });
+        const subtree = await getDescendantFolderIds(catalystApp, req.params.id);
+        if (subtree.has(wantParent)) return res.status(400).json({ success: false, error: 'A folder cannot be moved inside itself' });
+        const pRows = await catalystApp.zcql().executeZCQLQuery(`SELECT ROWID, owner_id, is_active FROM Folders WHERE ROWID = ${wantParent}`).catch(() => []);
+        const parent = pRows[0] ? (pRows[0].Folders || pRows[0]) : null;
+        if (!parent || !(await userCanOnFolder(catalystApp, user, parent, 'edit'))) {
+          return res.status(403).json({ success: false, error: 'You cannot move the folder there' });
+        }
+      }
+      parentId = wantParent;
+    }
+    req.body.name = newName;
 
     const row = await catalystApp.datastore().table('Folders').updateRow({
       ROWID:            req.params.id,
-      name:             req.body.name,
-      parent_folder_id: req.body.parent_folder_id || '',
+      name:             newName,
+      parent_folder_id: parentId,
     });
 
     logActivity(catalystApp, {
@@ -855,63 +1229,48 @@ app.delete('/api/folders/:id', async (req, res) => {
       return res.status(403).json({ success: false, error: 'You do not have delete access to this folder' });
     }
 
-    const zcql      = catalystApp.zcql();
-    const allIds    = new Set([String(req.params.id)]);
-    let frontier    = [String(req.params.id)];
+    const zcql   = catalystApp.zcql();
+    // The folder and every sub-folder (paged per level, so wide trees are never cut off at 300).
+    const idList = [...await getDescendantFolderIds(catalystApp, req.params.id)];
 
-    while (frontier.length > 0) {
-      const childRows = await zcql.executeZCQLQuery(
-        `SELECT ROWID FROM Folders WHERE parent_folder_id IN (${frontier.join(',')})`
-      ).catch(() => []);
-      frontier = [];
-      childRows.forEach(r => {
-        const id = String((r.Folders || r).ROWID);
-        if (!allIds.has(id)) { allIds.add(id); frontier.push(id); }
-      });
-    }
-
-    const idList = [...allIds];
-
-    const shareRows = await zcql.executeZCQLQuery(
-      `SELECT * FROM PasswordShares WHERE share_type = 'folder' AND password_id = '${req.params.id}'`
+    // Tell everyone the folder was shared with, in one batched notify() (was one write each).
+    const shareRows = await selectAll(zcql,
+      `SELECT shared_with, expiry FROM PasswordShares WHERE share_type = 'folder' AND password_id = '${req.params.id}' ORDER BY ROWID`
     ).catch(() => []);
     const activeShares = shareRows.map(r => r.PasswordShares || r).filter(s => shareIsActive(s));
-    const getUsers = makeUserLookup(catalystApp);
-    for (const s of activeShares) {
-      const looksLikeTeamId = !String(s.shared_with).includes('@');
-      let recipientId = s.shared_with;
-      if (!looksLikeTeamId) {
-        const allUsers = await getUsers();
-        const match = allUsers.find(u => u.email_id === s.shared_with);
-        recipientId = match ? match.user_id : s.shared_with;
+    let notify_to = [];
+    if (activeShares.length) {
+      const getUsers = makeUserLookup(catalystApp);
+      const byEmail = {};
+      if (activeShares.some(s => String(s.shared_with).includes('@'))) {
+        (await getUsers()).forEach(u => { byEmail[String(u.email_id).toLowerCase()] = String(u.user_id); });
       }
-      await pushNotification(catalystApp, {
-        event_type: 'folder_deleted',
-        recipient_type: looksLikeTeamId ? 'team' : 'user',
-        recipient_id: recipientId,
-        ref_id: req.params.id, ref_name: ownFolder.name,
-        actor_id: user.user_id,
-        actor_name: `${user.first_name || ''} ${user.last_name || ''}`.trim() || user.email_id,
-        title: 'Folder deleted',
-        details: `"${ownFolder.name}" was deleted`,
-      });
+      const recipients = activeShares.map(s => (String(s.shared_with).includes('@')
+        ? { type: 'user', id: byEmail[String(s.shared_with).toLowerCase()] }
+        : { type: 'team', id: String(s.shared_with) })).filter(r => r.id);
+      notify_to = await notify(catalystApp, {
+        event_type: 'folder_deleted', ref_id: req.params.id, ref_name: ownFolder.name,
+        actor_id: user.user_id, actor_name: displayName(user),
+        title: 'Folder deleted', details: `"${ownFolder.name}" was deleted`,
+      }, recipients);
     }
 
-    const pwRows = await zcql.executeZCQLQuery(
-      `SELECT ROWID FROM Passwords WHERE folder_id IN (${idList.join(',')})`
-    ).catch(() => []);
+    // Every password in the tree (id lists in batches of 200, each paged), then bulk deletes in
+    // chunks of 200: one call per chunk instead of one per row, and nothing left behind past 300.
+    const pwIds = (await Promise.all(chunk(idList.filter(isId), 200).map(ids =>
+      selectAll(zcql, `SELECT ROWID FROM Passwords WHERE folder_id IN (${ids.join(',')}) ORDER BY ROWID`).catch(() => [])
+    ))).flat().map(r => String((r.Passwords || r).ROWID));
 
     const pwTable     = catalystApp.datastore().table('Passwords');
     const folderTable = catalystApp.datastore().table('Folders');
-
-    await Promise.all(
-      pwRows.map(r => pwTable.deleteRow(String((r.Passwords || r).ROWID)))
-    );
-
-    const orderedIds = idList.reverse();
-    for (const fid of orderedIds) {
-      await folderTable.deleteRow(fid);
-    }
+    for (const ids of chunk(pwIds, 200)) await pwTable.deleteRows(ids);
+    for (const ids of chunk([...idList].reverse(), 200)) await folderTable.deleteRows(ids);
+    await purgeShares(catalystApp, { passwordIds: pwIds, folderIds: idList });
+    // Stars on the deleted passwords go too (single-password delete already does this).
+    chunk(pwIds, 200).forEach(ids => {
+      catalystApp.__admin.zcql().executeZCQLQuery(`DELETE FROM PasswordFavorites WHERE password_id IN (${ids.map(id => `'${id}'`).join(',')})`)
+        .catch(e => console.log('purgeFavorites:', e.message));
+    });
 
     logActivity(catalystApp, {
       action: 'Folder deleted', user_id: user.user_id, user_email: user.email_id,
@@ -919,7 +1278,7 @@ app.delete('/api/folders/:id', async (req, res) => {
       details: `Deleted folder "${ownFolder.name}" and ${idList.length - 1} sub-folder(s) with all passwords`,
     });
 
-    res.json({ success: true, deleted_folders: idList.length });
+    res.json({ success: true, deleted_folders: idList.length, notify_to });
   } catch(e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -1070,7 +1429,7 @@ app.get('/api/shares/my', async (req, res) => {
     const zcql = catalystApp.zcql();
     const now2 = new Date();
 
-    const rows = await zcql.executeZCQLQuery(
+    const rows = await selectAll(zcql,
       `SELECT * FROM PasswordShares WHERE created_by = '${user.user_id}' ORDER BY ROWID DESC`
     );
     const shares = rows.map(r => r.PasswordShares || r);
@@ -1083,10 +1442,17 @@ app.get('/api/shares/my', async (req, res) => {
       ((s.share_type === 'folder' || s.share_type === 'external_folder') && !String(s.shared_with).includes('@'))
     );
 
+    // Only the rows these shares point at (IN lists in batches of 200), never a whole table.
+    const byIds = (table, ids) => Promise.all(chunk(ids.map(String).filter(isId), 200).map(part =>
+      zcql.executeZCQLQuery(`SELECT ROWID, name${table === 'Teams' ? '' : ', is_active'} FROM ${table} WHERE ROWID IN (${part.join(',')})`).catch(() => [])
+    )).then(parts => parts.flat());
+    const teamIds = hasTeamShares ? [...new Set(shares
+      .filter(s => s.share_type === 'team' || ((s.share_type === 'folder' || s.share_type === 'external_folder') && !String(s.shared_with).includes('@')))
+      .map(s => String(s.shared_with)))] : [];
     const [allPwRows, allFolderRows, allTeamRows, allUsers] = await Promise.all([
-      pwIds.length     ? zcql.executeZCQLQuery(`SELECT ROWID, name, is_active FROM Passwords WHERE ROWID IN (${pwIds.join(',')})`).catch(() => [])   : Promise.resolve([]),
-      folderIds.length ? zcql.executeZCQLQuery(`SELECT ROWID, name, is_active FROM Folders WHERE ROWID IN (${folderIds.join(',')})`).catch(() => []) : Promise.resolve([]),
-      hasTeamShares    ? zcql.executeZCQLQuery(`SELECT ROWID, name FROM Teams`).catch(() => [])                                                       : Promise.resolve([]),
+      byIds('Passwords', pwIds),
+      byIds('Folders', folderIds),
+      byIds('Teams', teamIds),
       getAllUsersCached(catalystApp).catch(() => []),
     ]);
 
@@ -1314,7 +1680,7 @@ app.get('/api/shares/folders/received', async (req, res) => {
     ).catch(() => []);
     const allPasswords = allPwRows.map(r => r.Passwords || r).map(p => {
       const pwInactive = p.is_active === false || p.is_active === 'false';
-      return { ...p, password: pwInactive ? null : decrypt(p.password), notes: pwInactive ? null : p.notes };
+      return { ...withoutSecret(p), notes: pwInactive ? null : p.notes };
     });
 
     const rootToPasswords = {};
@@ -1420,121 +1786,117 @@ function makePassphrase() {
          crypto.randomBytes(4).toString('hex').toUpperCase();
 }
 
-app.post('/api/shares/external', async (req, res) => {
-  try {
-    const catalystApp = initApp(req);
-    const user = await getCurrentUser(req, catalystApp);
-    if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
-    if (!can(user, 'passwords.share_external')) return res.status(403).json({ success: false, error: 'Your role cannot share outside the workspace' });
+// External links always expire. No expiry (or "never") gets the default; longer requests are capped.
+const EXT_DEFAULT_DAYS = 7;
+const EXT_MAX_DAYS = 30;
+function externalExpiry(raw) {
+  const max = Date.now() + EXT_MAX_DAYS * 86_400_000;
+  const stamp = toUtcStamp(raw);
+  let t = stamp ? new Date(stamp.replace(' ', 'T') + 'Z').getTime() : Date.now() + EXT_DEFAULT_DAYS * 86_400_000;
+  if (t <= Date.now()) return { error: 'The expiry must be in the future' };
+  if (t > max) t = max;
+  return { expiry: new Date(t).toISOString().slice(0, 19).replace('T', ' ') };
+}
 
-    if (await isExternalUserBlocked(catalystApp, req.body.client_email)) {
-      return res.status(403).json({ success: false, error: 'This recipient is blocked from receiving external shares' });
-    }
-
-    const token          = crypto.randomBytes(32).toString('hex');
-    const autoPassphrase = req.body.passphrase || makePassphrase();
-    const shareLink      = `${APP_URL}#/share/${token}`;
-
-    await catalystApp.datastore().table('PasswordShares').insertRow({
-      password_id: String(req.body.password_id), shared_with: req.body.client_email,
-      share_type: 'external', expiry: req.body.expiry,
-      token, passphrase: autoPassphrase, description: req.body.description || '',
-      is_viewed: false, created_by: user.user_id, created_time: now(),
-      permissions: Array.isArray(req.body.permissions) ? req.body.permissions.join(',') : (req.body.permissions || ''),
-    });
-
-    const zcql = catalystApp.zcql();
-    let emailError = null;
-
-    const [pwRows] = await Promise.all([
-      zcql.executeZCQLQuery(`SELECT name FROM Passwords WHERE ROWID = ${req.body.password_id}`).catch(() => []),
-      sendTemplated(catalystApp, req.body.client_email, emailTpl.externalPasswordShare({
-        sharedBy: user.first_name || user.email_id,
-        description: req.body.description,
-        passphrase: autoPassphrase,
-        link: shareLink,
-        expiry: req.body.expiry,
-      })).catch(e => {
-        console.log('Email send error:', e.message);
-        emailError = e.message;
-      }),
-    ]);
-
-    const passwordName = pwRows.length > 0 ? (pwRows[0].Passwords || pwRows[0]).name : '';
-    logActivity(catalystApp, {
-      action: emailError ? 'External share created (email failed)' : 'External share created',
-      user_id: user.user_id, user_email: user.email_id,
-      password_id: String(req.body.password_id),
-      details: emailError
-        ? `"${passwordName}" shared externally with ${req.body.client_email} — EMAIL FAILED: ${emailError}`
-        : `"${passwordName}" shared externally with ${req.body.client_email}`,
-    });
-    upsertExternalUser(catalystApp, req.body.client_email, user.user_id);
-
-    res.json({
-      success: true, token, passphrase: autoPassphrase,
-      email_sent: !emailError,
-      email_error: emailError || undefined,
-    });
-  } catch(e) {
-    res.status(500).json({ success: false, error: e.message });
+// Shared by password and folder external shares: validation, one live link per recipient and item
+// (re-sharing replaces the old link and passphrase), hashed passphrase at rest, link-only e-mail.
+async function createExternalShare(req, res, kind) {
+  const catalystApp = initApp(req);
+  const user = await getCurrentUser(req, catalystApp);
+  if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
+  if (!can(user, 'passwords.share_external')) return res.status(403).json({ success: false, error: 'Your role cannot share outside the workspace' });
+  if (!rateLimit(`ext:${user.user_id}`, 20, 60 * 60 * 1000)) {
+    return res.status(429).json({ success: false, error: 'Too many external shares in the last hour. Try again later.' });
   }
+
+  const body = req.body || {};
+  const email = String(body.client_email || '').trim().toLowerCase();
+  if (!isEmail(email)) return res.status(400).json({ success: false, error: 'Enter a valid e-mail address' });
+  if (email === String(user.email_id || '').toLowerCase()) return res.status(400).json({ success: false, error: 'You cannot share with yourself' });
+
+  const itemId = String(kind === 'folder' ? body.folder_id : body.password_id || '');
+  if (!isId(itemId)) return res.status(400).json({ success: false, error: kind === 'folder' ? 'Invalid folder' : 'Invalid password' });
+
+  const zcql = catalystApp.zcql();
+  const table = kind === 'folder' ? 'Folders' : 'Passwords';
+  const itemRows = await zcql.executeZCQLQuery(`SELECT ROWID, name, owner_id, is_active FROM ${table} WHERE ROWID = ${itemId}`).catch(() => []);
+  const item = itemRows[0] ? (itemRows[0][table] || itemRows[0]) : null;
+  if (!item) return res.status(404).json({ success: false, error: kind === 'folder' ? 'Folder not found' : 'Password not found' });
+  // Owner only, Admins included: an external link releases the secret outside the workspace, and
+  // Admins cannot view other people's secrets either (reveal is owner/share based).
+  if (String(item.owner_id) !== String(user.user_id)) {
+    return res.status(403).json({ success: false, error: `Only the owner of this ${kind} can share it externally` });
+  }
+  if (item.is_active === false || item.is_active === 'false') {
+    return res.status(400).json({ success: false, error: `This ${kind} is inactive. Activate it before sharing.` });
+  }
+  if (await isExternalUserBlocked(catalystApp, email)) {
+    return res.status(403).json({ success: false, error: 'This recipient is blocked from receiving external shares' });
+  }
+
+  const exp = externalExpiry(body.expiry);
+  if (exp.error) return res.status(400).json({ success: false, error: exp.error });
+
+  let passphrase = body.passphrase ? String(body.passphrase) : makePassphrase();
+  if (passphrase.length < 8 || passphrase.length > 128) {
+    return res.status(400).json({ success: false, error: 'A custom passphrase must be 8 to 128 characters' });
+  }
+
+  let count = 0;
+  if (kind === 'folder') {
+    const c = await zcql.executeZCQLQuery(`SELECT ROWID FROM Passwords WHERE folder_id = '${itemId}'`).catch(() => []);
+    count = c.length;
+  }
+
+  const shareType = kind === 'folder' ? 'external_folder' : 'external';
+  const token = crypto.randomBytes(32).toString('hex');
+  const fields = {
+    token, passphrase: await hashPassphrase(passphrase), expiry: exp.expiry,
+    description: clip(body.description, 500), permissions: normPerms(body.permissions).join(','), is_viewed: false,
+  };
+  const shareTable = catalystApp.datastore().table('PasswordShares');
+  const existing = await zcql.executeZCQLQuery(
+    `SELECT ROWID FROM PasswordShares WHERE password_id = '${itemId}' AND share_type = '${shareType}' AND shared_with = '${email.replace(/'/g, "''")}'`
+  ).catch(() => []);
+  let replaced = false;
+  if (existing.length) {
+    // Re-sharing: the previous link stops working the moment the new one is issued.
+    await shareTable.updateRow({ ROWID: String((existing[0].PasswordShares || existing[0]).ROWID), ...fields });
+    replaced = true;
+    if (existing.length > 1) {
+      await shareTable.deleteRows(existing.slice(1).map(r => String((r.PasswordShares || r).ROWID))).catch(() => {});
+    }
+  } else {
+    await shareTable.insertRow({ password_id: itemId, shared_with: email, share_type: shareType, created_by: user.user_id, created_time: now(), ...fields });
+  }
+
+  const link = `${APP_URL}#/share/${token}`;
+  const sharedBy = displayName(user);
+  let emailError = null;
+  await sendTemplated(catalystApp, email, kind === 'folder'
+    ? emailTpl.externalFolderShare({ sharedBy, folderName: item.name, count, description: fields.description, link, expiry: exp.expiry })
+    : emailTpl.externalPasswordShare({ sharedBy, description: fields.description, link, expiry: exp.expiry })
+  ).catch(e => { console.log('External share e-mail failed:', e.message); emailError = 'The invitation e-mail could not be sent'; });
+
+  logActivity(catalystApp, {
+    action: `External ${kind === 'folder' ? 'folder ' : ''}share ${replaced ? 're-issued' : 'created'}${emailError ? ' (email failed)' : ''}`,
+    user_id: user.user_id, user_email: user.email_id, password_id: itemId,
+    details: `"${item.name}" shared externally with ${email} until ${exp.expiry} UTC${emailError ? ' (e-mail not delivered)' : ''}`,
+  });
+  upsertExternalUser(catalystApp, email, user.user_id);
+
+  // The passphrase is returned exactly once, to the sharer, and is never e-mailed.
+  res.json({ success: true, token, link, passphrase, expiry: exp.expiry, replaced, email_sent: !emailError, email_error: emailError || undefined });
+}
+
+app.post('/api/shares/external', async (req, res) => {
+  try { await createExternalShare(req, res, 'password'); }
+  catch (e) { console.log('external share error:', e.message); res.status(500).json({ success: false, error: 'Could not create the external share' }); }
 });
 
 app.post('/api/shares/external/folder', async (req, res) => {
-  try {
-    const catalystApp = initApp(req);
-    const user = await getCurrentUser(req, catalystApp);
-    if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
-    if (!can(user, 'passwords.share_external')) return res.status(403).json({ success: false, error: 'Your role cannot share outside the workspace' });
-
-    if (await isExternalUserBlocked(catalystApp, req.body.client_email)) {
-      return res.status(403).json({ success: false, error: 'This recipient is blocked from receiving external shares' });
-    }
-
-    const token          = crypto.randomBytes(32).toString('hex');
-    const autoPassphrase = makePassphrase();
-    const shareLink      = `${APP_URL}#/share/${token}`;
-
-    await catalystApp.datastore().table('PasswordShares').insertRow({
-      password_id: String(req.body.folder_id), shared_with: req.body.client_email,
-      share_type: 'external_folder', expiry: req.body.expiry,
-      token, passphrase: autoPassphrase, description: req.body.description || '',
-      is_viewed: false, created_by: user.user_id, created_time: now(),
-      permissions: Array.isArray(req.body.permissions) ? req.body.permissions.join(',') : (req.body.permissions || ''),
-    });
-    let emailError = null;
-    await sendTemplated(catalystApp, req.body.client_email, emailTpl.externalFolderShare({
-      sharedBy: user.first_name || user.email_id,
-      folderName: req.body.folder_name,
-      count: req.body.password_count,
-      description: req.body.description,
-      passphrase: autoPassphrase,
-      link: shareLink,
-      expiry: req.body.expiry,
-    })).catch(e => {
-      console.log('Email send error:', e.message);
-      emailError = e.message;
-    });
-
-    logActivity(catalystApp, {
-      action: emailError ? 'External folder share created (email failed)' : 'External folder share created',
-      user_id: user.user_id, user_email: user.email_id,
-      password_id: String(req.body.folder_id),
-      details: emailError
-        ? `Folder "${req.body.folder_name}" shared with ${req.body.client_email} — EMAIL FAILED: ${emailError}`
-        : `Folder "${req.body.folder_name}" shared with ${req.body.client_email}`,
-    });
-    upsertExternalUser(catalystApp, req.body.client_email, user.user_id);
-
-    res.json({
-      success: true, token, passphrase: autoPassphrase,
-      email_sent: !emailError,
-      email_error: emailError || undefined,
-    });
-  } catch(e) {
-    res.status(500).json({ success: false, error: e.message });
-  }
+  try { await createExternalShare(req, res, 'folder'); }
+  catch (e) { console.log('external folder share error:', e.message); res.status(500).json({ success: false, error: 'Could not create the external share' }); }
 });
 
 app.put('/api/external/password/:token', async (req, res) => {
@@ -1553,33 +1915,42 @@ app.put('/api/external/password/:token', async (req, res) => {
     }
 
     const isFolderShare = share.share_type === 'external_folder';
-    const targetId = isFolderShare ? password_id : share.password_id;
-    if (!targetId) return res.status(400).json({ success: false, error: 'password_id is required' });
+    const targetId = String(isFolderShare ? password_id : share.password_id || '');
+    if (!isId(targetId)) return res.status(400).json({ success: false, error: 'password_id is required' });
 
+    const pwRows = await catalystApp.zcql().executeZCQLQuery(
+      `SELECT ROWID, folder_id, is_active FROM Passwords WHERE ROWID = ${targetId}`
+    ).catch(() => []);
+    const pw = pwRows[0] ? (pwRows[0].Passwords || pwRows[0]) : null;
+    if (!pw || pw.is_active === false || pw.is_active === 'false') {
+      return res.status(404).json({ success: false, error: 'Password not available' });
+    }
     if (isFolderShare) {
       const descendants = await getDescendantFolderIds(catalystApp, share.password_id);
-      const pwRows = await catalystApp.zcql().executeZCQLQuery(
-        `SELECT folder_id FROM Passwords WHERE ROWID = '${targetId}'`
-      ).catch(() => []);
-      const pw = pwRows[0] ? (pwRows[0].Passwords || pwRows[0]) : null;
-      if (!pw || !descendants.has(String(pw.folder_id))) {
+      if (!descendants.has(String(pw.folder_id))) {
         return res.status(403).json({ success: false, error: 'Password not part of this shared folder' });
       }
     }
+    if (!clip(name, PW_LIMITS.name)) return res.status(400).json({ success: false, error: 'Name is required' });
+    if (password && String(password).length > PW_LIMITS.password) return res.status(400).json({ success: false, error: 'Password is too long' });
 
-    const row = await catalystApp.datastore().table('Passwords').updateRow({
-      ROWID: targetId, name, username: username || '', password: encrypt(password),
-      url: url || '', notes: notes || '', category: category || 'General',
-    });
+    const update = {
+      ROWID: targetId, name: clip(name, PW_LIMITS.name), username: clip(username, PW_LIMITS.username),
+      url: clip(url, PW_LIMITS.url), notes: String(notes ?? '').slice(0, PW_LIMITS.notes), category: clip(category, PW_LIMITS.category) || 'General',
+    };
+    if (password) update.password = encrypt(String(password)); // empty = keep the current secret
+    const row = await catalystApp.datastore().table('Passwords').updateRow(update);
+    clearAttempts(req.params.token);
 
     logActivity(catalystApp, {
       action: 'Password edited externally', user_id: '', user_email: share.shared_with || '',
       password_id: String(targetId), details: `"${name}" edited by external user (${share.shared_with})`,
     });
 
-    res.json({ success: true, data: row });
+    res.json({ success: true, data: withoutSecret(row) });
   } catch(e) {
-    res.status(500).json({ success: false, error: e.message });
+    console.log('external edit error:', e.message);
+    res.status(500).json({ success: false, error: 'Could not save the change' });
   }
 });
 
@@ -1596,23 +1967,27 @@ app.post('/api/external/password/:token/delete', async (req, res) => {
     }
 
     const isFolderShare = share.share_type === 'external_folder';
-    const targetId = isFolderShare ? password_id : share.password_id;
-    if (!targetId) return res.status(400).json({ success: false, error: 'password_id is required' });
+    const targetId = String(isFolderShare ? password_id : share.password_id || '');
+    if (!isId(targetId)) return res.status(400).json({ success: false, error: 'password_id is required' });
 
-    let nameForLog = '';
+    const pwRows = await catalystApp.zcql().executeZCQLQuery(
+      `SELECT folder_id, name, is_active FROM Passwords WHERE ROWID = ${targetId}`
+    ).catch(() => []);
+    const pw = pwRows[0] ? (pwRows[0].Passwords || pwRows[0]) : null;
+    if (!pw || pw.is_active === false || pw.is_active === 'false') {
+      return res.status(404).json({ success: false, error: 'Password not available' });
+    }
     if (isFolderShare) {
       const descendants = await getDescendantFolderIds(catalystApp, share.password_id);
-      const pwRows = await catalystApp.zcql().executeZCQLQuery(
-        `SELECT folder_id, name FROM Passwords WHERE ROWID = '${targetId}'`
-      ).catch(() => []);
-      const pw = pwRows[0] ? (pwRows[0].Passwords || pwRows[0]) : null;
-      if (!pw || !descendants.has(String(pw.folder_id))) {
+      if (!descendants.has(String(pw.folder_id))) {
         return res.status(403).json({ success: false, error: 'Password not part of this shared folder' });
       }
-      nameForLog = pw.name;
     }
+    const nameForLog = pw.name || '';
 
     await catalystApp.datastore().table('Passwords').deleteRow(targetId);
+    await purgeShares(catalystApp, { passwordIds: [targetId] });
+    clearAttempts(req.params.token);
 
     logActivity(catalystApp, {
       action: 'Password deleted externally', user_id: '', user_email: share.shared_with || '',
@@ -1634,30 +2009,40 @@ app.get('/api/shares/received', async (req, res) => {
     if (!user) return res.status(401).json({ success: false, error: 'Not authenticated' });
 
     const zcql    = catalystApp.zcql();
-    const teamIds = await getUserTeamIds(catalystApp, user.user_id);
+    const teamIds = (await getUserTeamIds(catalystApp, user.user_id)).filter(isId);
 
-    const shareRows = await zcql.executeZCQLQuery(
-      `SELECT * FROM PasswordShares WHERE share_type IN ('user','team')`
-    ).catch(() => []);
+    // Only this user's shares (direct by e-mail, or via one of their teams), paged so nothing is
+    // dropped past ZCQL's 300-row limit. Never scan the whole PasswordShares table.
+    const SHARE_COLS = 'ROWID, password_id, share_type, shared_with, permissions, expiry, is_viewed, created_by';
+    const [direct, viaTeams] = await Promise.all([
+      selectAll(zcql, `SELECT ${SHARE_COLS} FROM PasswordShares WHERE share_type = 'user' AND shared_with = '${escapeLike(user.email_id)}' ORDER BY ROWID`).catch(() => []),
+      teamIds.length
+        ? selectAll(zcql, `SELECT ${SHARE_COLS} FROM PasswordShares WHERE share_type = 'team' AND shared_with IN (${teamIds.map(id => `'${id}'`).join(',')}) ORDER BY ROWID`).catch(() => [])
+        : [],
+    ]);
 
-    const relevant = shareRows
+    const relevant = [...direct, ...viaTeams]
       .map(r => r.PasswordShares || r)
       .filter(s => shareIsActive(s) &&
         (s.share_type === 'user' ? s.shared_with === user.email_id : teamIds.includes(String(s.shared_with))));
 
     if (relevant.length === 0) return res.json({ success: true, data: [] });
 
-    const shareTable = catalystApp.datastore().table('PasswordShares');
+    // Mark as viewed in bulk (one write per 200 rows instead of one per share).
     const toMark = relevant.filter(s => s.is_viewed === false || s.is_viewed === 'false');
     if (toMark.length > 0) {
-      Promise.all(toMark.map(s => shareTable.updateRow({ ROWID: s.ROWID, is_viewed: true })))
-        .catch(e => console.log('mark-viewed error:', e.message));
+      const shareTable = catalystApp.datastore().table('PasswordShares');
+      chunk(toMark.map(s => ({ ROWID: s.ROWID, is_viewed: true })), 200)
+        .forEach(rows => shareTable.updateRows(rows).catch(e => console.log('mark-viewed error:', e.message)));
     }
 
-    const pwIds  = [...new Set(relevant.map(s => s.password_id))];
+    const pwIds  = [...new Set(relevant.map(s => String(s.password_id)))].filter(isId);
+    const PW_COLS = 'ROWID, name, category, username, password, url, notes, folder_id, is_active';
 
     const [pwRows, allUsers, imgRows] = await Promise.all([
-      zcql.executeZCQLQuery(`SELECT * FROM Passwords WHERE ROWID IN (${pwIds.join(',')})`).catch(() => []),
+      Promise.all(chunk(pwIds, 200).map(ids =>
+        zcql.executeZCQLQuery(`SELECT ${PW_COLS} FROM Passwords WHERE ROWID IN (${ids.join(',')})`).catch(() => [])
+      )).then(parts => parts.flat()),
       getAllUsersCached(catalystApp).catch(() => []),
       getProfileImageRowsCached(catalystApp),
     ]);
@@ -1680,7 +2065,7 @@ app.get('/api/shares/received', async (req, res) => {
       return {
         share_id: s.ROWID, password_id: pw.ROWID, folder_id: pw.folder_id || '',
         name: pw.name, category: pw.category, username: pw.username,
-        password: isInactive ? null : decrypt(pw.password), url: pw.url, notes: isInactive ? null : pw.notes,
+        password: null, has_password: !!pw.password, url: pw.url, notes: isInactive ? null : pw.notes,
         expiry: s.expiry, permissions: isInactive ? [] : permList(s),
         is_active: !isInactive,
         shared_by_name:  userNameMap[String(s.created_by)]  || 'Unknown user',
@@ -1704,12 +2089,12 @@ app.get('/api/shares/validate/:token', async (req, res) => {
     if (!rows?.length) return res.status(404).json({ success: false, error: 'Invalid or expired link' });
 
     const share      = rows[0].PasswordShares || rows[0];
-    const expiryDate = new Date(share.expiry.replace(' ', 'T') + 'Z');
-    if (expiryDate < new Date()) return res.status(410).json({ success: false, error: 'This link has expired' });
+    if (!['external', 'external_folder'].includes(share.share_type)) return res.status(404).json({ success: false, error: 'Invalid or expired link' });
+    if (!share.expiry || !shareIsActive(share)) return res.status(410).json({ success: false, error: 'This link has expired' });
 
+    // Nothing that identifies the item: only what the landing page needs before the passphrase.
     res.json({ success: true, share: {
-      ROWID: share.ROWID, password_id: share.password_id, description: share.description,
-      expiry: share.expiry, is_viewed: share.is_viewed, share_type: share.share_type,
+      description: share.description, expiry: share.expiry, share_type: share.share_type,
     }});
   } catch(e) {
     res.status(500).json({ success: false, error: e.message });
@@ -1741,10 +2126,10 @@ app.post('/api/shares/verify-passphrase', async (req, res) => {
     if (!rows?.length) return res.status(404).json({ success: false, error: 'Invalid link' });
 
     const share      = rows[0].PasswordShares || rows[0];
-    const expiryDate = new Date(share.expiry.replace(' ', 'T') + 'Z');
-    if (expiryDate < new Date()) return res.status(410).json({ success: false, error: 'This link has expired' });
+    if (!['external', 'external_folder'].includes(share.share_type)) return res.status(404).json({ success: false, error: 'Invalid link' });
+    if (!share.expiry || !shareIsActive(share)) return res.status(410).json({ success: false, error: 'This link has expired' });
 
-    if (!safeEqual(share.passphrase, passphrase)) {
+    if (!(await verifyPassphrase(share.passphrase, String(passphrase)))) {
           const attemptsLeft = recordFailedAttempt(token);
           if (attemptsLeft === 0) notifyShareOwner(catalystApp, share, 'external_share_locked', 'External link locked', 'Too many wrong passphrase attempts — the link is temporarily locked.');
           return res.status(401).json({
@@ -1760,12 +2145,18 @@ app.post('/api/shares/verify-passphrase', async (req, res) => {
       catalystApp.datastore().table('PasswordShares').updateRow({ ROWID: share.ROWID, is_viewed: true }),
       isFolderShare
         ? zcql.executeZCQLQuery(`SELECT * FROM Passwords WHERE folder_id = '${share.password_id}'`).then(async pwRows => {
-            let folderName = 'Shared Folder';
+            let folderName = 'Shared Folder', folderActive = true;
             const folderRows = await zcql.executeZCQLQuery(
-              `SELECT name FROM Folders WHERE ROWID = ${share.password_id}`
+              `SELECT name, is_active FROM Folders WHERE ROWID = ${share.password_id}`
             ).catch(() => []);
-            if (folderRows.length > 0) folderName = (folderRows[0].Folders || folderRows[0]).name;
-            return { type: 'folder', folderName, passwords: pwRows.map(r => r.Passwords || r) };
+            if (folderRows.length > 0) {
+              const f = folderRows[0].Folders || folderRows[0];
+              folderName = f.name;
+              folderActive = !(f.is_active === false || f.is_active === 'false');
+            }
+            // Paused folders and paused passwords are never released to external recipients.
+            const live = folderActive ? pwRows.map(r => r.Passwords || r).filter(p => !(p.is_active === false || p.is_active === 'false')) : [];
+            return { type: 'folder', folderName, folderActive, passwords: live };
           })
         : zcql.executeZCQLQuery(`SELECT * FROM Passwords WHERE ROWID = ${share.password_id}`)
             .then(pwRows => ({ type: 'password', pw: pwRows[0] ? (pwRows[0].Passwords || pwRows[0]) : null })),
@@ -1793,7 +2184,9 @@ app.post('/api/shares/verify-passphrase', async (req, res) => {
       });
     }
 
-    if (!dataRows.pw) return res.status(404).json({ success: false, error: 'Password not found' });
+    if (!dataRows.pw || dataRows.pw.is_active === false || dataRows.pw.is_active === 'false') {
+      return res.status(404).json({ success: false, error: 'This password is no longer available' });
+    }
     const pw = dataRows.pw;
     res.json({
       success: true, share_type: 'password', expiry: share.expiry,
@@ -1880,5 +2273,8 @@ app.post('/api/shares/verify-passphrase', async (req, res) => {
 
 // ── TEAM CHAT ─────────────────────────────────────────────────────────────────
 require('./chat')(app);
+
+// ── BUG REPORTS ───────────────────────────────────────────────────────────────
+require('./bugReports')(app);
 
 module.exports = app;

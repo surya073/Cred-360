@@ -40,7 +40,9 @@ Components hardcode these base paths in a per-file `const API = ...` (no central
 
 ## Data (Catalyst Data Store, queried with ZCQL)
 
-Tables used: `Passwords`, `PasswordShares`, `Folders`, `Teams`, `TeamMembers`, `Users`, `ExternalUsers`, `Categories`, `ActivityLogs`, `TeamMessages`, `Notification` (NOT `NotificationEvents` - that table does not exist; it silently broke every notification until fixed).
+Tables used: `Passwords`, `PasswordShares`, `Folders`, `Teams`, `TeamMembers`, `Users`, `ExternalUsers`, `Categories`, `ActivityLogs`, `TeamMessages`, `Notification`, `PasswordFavorites` (NOT `NotificationEvents` - that table does not exist; it silently broke every notification until fixed).
+- `PasswordFavorites` (`user_id`, `password_id`, `created_time`): one row per starred password per user, read/written only through `app.__admin` and always filtered to the signed-in user (`/api/passwords/favorites`, `PUT /api/passwords/:id/favorite`).
+- `POST /api/passwords/breach-check` checks the caller's own passwords against Have I Been Pwned's range API (only 5-char SHA-1 prefixes leave the server; nothing is stored). The add/edit form checks the typed password from the browser the same way (`utils/breach.js`).
 - Folder shares live in `PasswordShares` with `share_type = 'folder'`, and the folder id is stored in the `password_id` column.
 - Share `permissions` is a comma-separated string (`view,edit,delete`); `expiry` is a UTC `YYYY-MM-DD HH:mm:ss` string.
 - ZCQL results are wrapped by table name (`row.Passwords || row`); code consistently unwraps this way.
@@ -50,12 +52,30 @@ Tables used: `Passwords`, `PasswordShares`, `Folders`, `Teams`, `TeamMembers`, `
 
 - Catalyst user management handles login; the client calls `/api/userinfo` (401 means show `Login`) and logs out via `window.catalyst.auth.signOut`.
 - Catalyst roles map to app roles via `ROLE_MAP` in `shared-utils/constants.js` (App Administrator→Admin, App User→Employee, TeamLead→Team Lead, Intern→Intern). Role/profile-folder ids in that file are environment-specific.
-- Access to shared items goes through `userCanOnPassword` / `userCanOnFolder` in `shared-utils/permissions.js` (owner, direct share, team share, folder share including descendant folders). Reuse these instead of reimplementing checks.
+- Access to shared items goes through `userCanOnPassword` / `userCanOnFolder` in `shared-utils/permissions.js` (owner, direct share, team share, folder share including descendant folders). Reuse these instead of reimplementing checks. They walk UP from the item's folder (`getFolderChain`) and look for a share on any ancestor, so the cost is about 2 + depth queries whatever the number of shares; the shared root folder must be active (for passwords and folders alike); any lookup error denies.
 - External shares: token + passphrase, with rate limiting (`checkRateLimit`, `recordFailedAttempt`, `clearAttempts`).
-- Secrets are encrypted server-side with AES-256-GCM (`shared-utils/encryption.js`, format `iv:authTag:ciphertext` hex). `decrypt` returns non-matching legacy plaintext unchanged. Requires `ENCRYPTION_KEY` (64 hex chars) env var, which is set only in `cred_360_function/catalyst-config.json`. The people and extras functions have empty `env_variables`, so they cannot encrypt or decrypt unless it is set for them.
+- Secrets are encrypted server-side with AES-256-GCM (`shared-utils/encryption.js`, format `iv:authTag:ciphertext` hex). `decrypt` returns non-matching legacy plaintext unchanged. Requires `ENCRYPTION_KEY` (64 hex chars) env var, set in the `catalyst-config.json` of the core, people and extras functions (the same key in all three; never change it, or existing ciphertext becomes unreadable).
 - Activity logging is fire-and-forget via `logActivity`. Notifications go through `notify()` / `pushNotification` in `shared-utils/helpers.js`: ONE row PER RECIPIENT in `Notification` (`user_id`, `type`, `message` JSON, `is_read`, `created_time`), teams expanded to members, actor never notified. Routes return the notified ids as `notify_to`; `services/api.js` relays them as a content-free socket ping.
 - **Roles & permissions** live in `shared-utils/roles.js` (one matrix, served by `GET /api/roles`, enforced with `can(user, key)`). Team-level rights (edit/delete/toggleActive/addMember) stay per membership on `TeamMembers.permissions`.
 - Every function wraps `catalyst.initialize(req)` as `initApp(req)`, which adds a lazy admin-scoped `app.__admin`. System writes (notifications, audit log) and File Store use it because ordinary roles have no insert/File Store permission.
+
+## Security model (keep these invariants)
+
+- **No plaintext secrets in list responses.** Password lists return `password: null` plus `has_password` and `strength`. The secret is released one at a time by `POST /api/passwords/:id/reveal` (checked with `userCanOnPassword(..,'view')`; non-owner access is audited). The client uses `components/SecretField.jsx` and `utils/secrets.js` and never caches secrets. CSV export goes through `POST /api/passwords/export` (owner-only, audited, rate-limited). Edit forms send an empty password to keep the current one.
+- **`shared-utils/security.js` `applySecurity(app)`** runs first in every function: every `:id`, `:teamId`, `:memberId`, `:mid`, `:fileId`... must be digits and `:token` must be 64 hex chars, plus security headers and `Cache-Control: no-store`. Name new route params accordingly. Chat routes use `:conv` (team id or `dm-<low>-<high>`) and validate it themselves.
+- **External shares**: owner only (Admins included, since they cannot reveal others' secrets either). The recipient e-mail must be valid and the link always expires (default 7 days, max 30). The passphrase is stored as an scrypt hash (`s1:` prefix, `hashPassphrase`/`verifyPassphrase`, both async so the public route never blocks the event loop), and legacy plaintext rows still verify. The e-mail carries the link only; the passphrase is returned once to the sharer (`ExternalShareResult.jsx`). Re-sharing the same item with the same e-mail replaces the token. Inactive items are never released.
+- **Chat visibility**: team members see messages with `created_time >= TeamMembers.joined_time` (enforced in every chat query, `teamAccess()` in `chat.js`). Re-adding a member creates a new boundary. Direct messages are stored in `TeamMessages` with `team_id = dm-<low>-<high>` and are readable only by those two users (no admin oversight). `GET /api/chat/conversations` powers Quick Chat (`pages/QuickChat.jsx`). A message page (`GET .../messages`, no `after_time`) holds `limit` real messages; their `evt` rows (reactions, edits, seen markers) come from a second query covering the same time window, so events never take a message's place. View-once reveal fails closed and resolves races by keeping only the earliest `viewed` row.
+- **Team-scoped reads** (`/api/teams/:id/members|shared-passwords|shared-folders`) need membership or `teams.manage_all`.
+- **Bug reports**: `cred_360_function/bugReports.js` + `BugReports` table (see `BUG_REPORTS_SETUP.md`); screenshots are checked by their magic bytes and streamed after an owner/admin check.
+- **Backend tests**: `cd functions && node --test --test-force-exit tests/security.test.js`. They run the real Express apps against a fake Catalyst SDK (`tests/harness.js`). Add a test with every new sensitive route.
+
+## Query volume (every Data Store call is metered)
+
+- ZCQL returns at most 300 rows per query. Use `selectAll` (helpers.js) for any list that can grow, and batch `IN (...)` lists to 200 ids.
+- Never load a whole table to filter in JS: put the user/team scope in the WHERE.
+- `notify()` batches: one team expansion query and one bulk insert per event. Use `insertRows` / `updateRows` / `deleteRows` in chunks of 200 instead of per-row writes in loops.
+- Don't cache authorisation data for more than ~10-15 s, and never cache a failed lookup.
+- Client: background timers are deliberately slow (socket self-test 5 min, presence beat 3 min, polling only while the socket is down). `services/api.js` `TARGETED` lists writes that only clear the cached GETs they affect.
 
 ## Gotchas
 
@@ -65,7 +85,7 @@ Tables used: `Passwords`, `PasswordShares`, `Folders`, `Teams`, `TeamMembers`, `
 4. Hardcoded environment ids (role ids, `PROFILE_FOLDER_ID`, `APP_URL`) in `shared-utils/constants.js` and at the top of `cred_360_function/index.js` (duplicated there) are Development values. Production will need different ones.
 5. `GET` responses on the client are cached for 30s. Pass `{ fresh: true }` for data that must be current, and add new volatile endpoints to `NO_CACHE` in `api.js`.
 6. Catalyst rejects `+` in email IDs (plus-addressing). The invite role-id map gives Employee and Intern the same id, so invite re-applies the chosen role after registering.
-7. Realtime: one shared Data Streams socket per browser (`services/realtime.js`: Web Locks + BroadcastChannel). The client library reconnects by itself (first attempt often closes 1006), so close/error must not tear the socket down.
+7. Realtime: one shared Data Streams socket per browser (`services/realtime.js`: Web Locks + BroadcastChannel). The client library reconnects by itself (first attempt often closes 1006 with `key_mismatch`), so close/error must not tear the socket down. A socket can also report "open" yet silently deliver nothing, with no close/error to show it, so the leader tab pings itself (`/api/ping/notify` to its own id) after open, on returning to the tab and every 5 min, expects the echo within 9s, and rebuilds the socket with a fresh token if it never arrives (backs off after 3 failures).
 8. `cred-360-client/build/`, `node_modules/`, `.build/` and `.env*` are gitignored.
 
 ## Commands
@@ -96,5 +116,5 @@ Serve locally and test before deploying. Promote to Production only after Develo
 
 - Backend: `'use strict'`, CommonJS, one big Express `index.js` per function, handlers wrapped in try/catch returning JSON `{ message }` / data with proper HTTP status. Common helpers (`getCurrentUser`, `now`, `logActivity`, `mapBy`, `escapeLike`) come from `shared-utils/helpers`.
 - Frontend: function components with hooks, `.jsx` for components/pages, axios via `services/api.js` (not raw axios) so caching and invalidation work, global state via context providers in `src/context`, plain CSS files imported in `App.js`.
-- There is no linter/formatter config beyond CRA's `react-app` ESLint preset, and no backend tests.
+- There is no linter/formatter config beyond CRA's `react-app` ESLint preset. Backend tests live in `functions/tests/` (node:test, no dependencies).
 - Don't commit unless asked. The working tree currently has many uncommitted client changes plus untracked `Login.jsx` and `polish.css`.

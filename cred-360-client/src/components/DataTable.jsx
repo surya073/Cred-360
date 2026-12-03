@@ -5,6 +5,7 @@ import {
   RiInboxLine, RiCalendarLine,
 } from 'react-icons/ri';
 import { inDateRange, parseServerDate } from '../utils/dateHelper';
+import ViewToggle, { useViewMode } from './ViewToggle';
 
 /*
  * One table for the whole app: same toolbar, same pagination, same look.
@@ -16,6 +17,10 @@ import { inDateRange, parseServerDate } from '../utils/dateHelper';
  *                    (search is debounced, stale responses are ignored).
  *
  * Columns: [{ key, label, render?(row), sortable?, width?, align?, className?, sortValue?(row) }]
+ *
+ * Grid view (opt-in with `gridView`): adds a Row / Grid switch. Cards are built from the same columns — the first
+ * column is the card title, a column keyed `actions` is the footer, the rest are label / value lines — so a page
+ * needs no card markup. `viewKey` remembers the choice per page; `cardSkip` lists column keys to leave off cards.
  */
 
 const PAGE_SIZES = [10, 25, 50, 100];
@@ -100,8 +105,14 @@ const DataTable = ({
   emptyIcon,
   rowClassName,
   minWidth = 640,
+  gridView = false,
+  viewKey,
+  defaultView = 'row',
+  cardSkip = [],
 }) => {
   const ajax = typeof fetchPage === 'function';
+  const [view, setView] = useViewMode(viewKey || 'table', defaultView);
+  const isGrid = gridView && view === 'grid';
 
   const [search, setSearch]     = useState('');
   const [from, setFrom]         = useState('');
@@ -122,8 +133,11 @@ const DataTable = ({
   const sel    = selected ?? innerSel;
   const setSel = onSelectedChange ?? setInnerSel;
 
-  // any query change → back to page 1
-  useEffect(() => { setPage(1); }, [q, from, to, filterVals, pageSize, sort.key, sort.dir]);
+  // any query change → back to page 1 (ajax mode does this inside its loader, below, so a change
+  // made on page 3 sends ONE request for page 1 instead of one for page 3 and then one for page 1)
+  useEffect(() => { if (!ajax) setPage(1); }, [ajax, q, from, to, filterVals, pageSize, sort.key, sort.dir]);
+  const queryKey = JSON.stringify([q, from, to, filterVals, pageSize, sort.key, sort.dir]);
+  const lastQueryKey = useRef(queryKey);
 
   // ── ajax mode ───────────────────────────────────────────────────────────
   const load = useCallback(async () => {
@@ -141,7 +155,14 @@ const DataTable = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ajax, page, pageSize, q, from, to, sort.key, sort.dir, filterVals, refreshKey]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (ajax && lastQueryKey.current !== queryKey) {
+      lastQueryKey.current = queryKey;
+      if (page !== 1) { setPage(1); return; } // the page change runs the load
+    }
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [load]);
 
   // ── client mode ─────────────────────────────────────────────────────────
   const processed = useMemo(() => {
@@ -242,6 +263,7 @@ const DataTable = ({
         <div className="dt-toolbar-end">
           {hasActiveFilters && <button className="dt-link" onClick={clearAll}>Clear filters</button>}
           {toolbarEnd}
+          {gridView && <ViewToggle value={view} onChange={setView} />}
           <button className="dt-icon-btn" onClick={handleRefresh} title="Refresh" aria-label="Refresh">
             <RiRefreshLine size={16} className={busy ? 'dt-spin' : ''} />
           </button>
@@ -256,78 +278,130 @@ const DataTable = ({
         </div>
       )}
 
-      <div className="dt-scroll">
-        <table className="dt-table" style={{ minWidth }}>
-          <thead>
-            <tr>
-              {selectable && (
-                <th className="dt-check-col">
-                  <Checkbox checked={allOnPage} indeterminate={someOnPage} onChange={toggleAll} ariaLabel="Select all rows on this page" />
-                </th>
-              )}
-              {columns.map(c => (
-                <th
-                  key={c.key}
-                  style={{ width: c.width, textAlign: c.align }}
-                  className={`${c.sortable ? 'dt-sortable' : ''} ${c.className || ''}`}
-                  onClick={() => toggleSort(c)}
-                  aria-sort={sort.key === c.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}
-                >
-                  <span className="dt-th">
-                    {c.label}
-                    {c.sortable && (
-                      <span className={`dt-sort ${sort.key === c.key ? 'on' : ''}`}>
-                        {sort.key === c.key && sort.dir === 'desc' ? <RiArrowDownSLine size={14} /> : <RiArrowUpSLine size={14} />}
-                      </span>
-                    )}
-                  </span>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className={busy ? 'dt-busy' : ''}>
-            {busy && pageRows.length === 0 && Array.from({ length: 5 }).map((_, i) => (
-              <tr key={`sk${i}`} className="dt-skel">
-                {selectable && <td />}
-                {columns.map(c => <td key={c.key}><span className="dt-skel-bar" /></td>)}
-              </tr>
-            ))}
+      {isGrid ? (() => {
+        const cardCols  = columns.filter(c => !cardSkip.includes(c.key));
+        const titleCol  = cardCols[0];
+        const actionCol = cardCols.find(c => c.key === 'actions');
+        const metaCols  = cardCols.filter(c => c !== titleCol && c !== actionCol);
+        const stop = (e) => e.stopPropagation();
+        const cell = (c, r) => (c.render ? c.render(r) : (r[c.key] ?? '—'));
+        return (
+          <div className={`dt-grid ${busy && pageRows.length ? 'dt-busy' : ''}`}>
+            {busy && pageRows.length === 0 && Array.from({ length: 6 }).map((_, i) => <div key={`sk${i}`} className="dt-skel-card" />)}
             {!busy && pageRows.length === 0 && (
-              <tr>
-                <td colSpan={columns.length + (selectable ? 1 : 0)} className="dt-empty">
-                  <div className="dt-empty-inner">
-                    {emptyIcon || <RiInboxLine size={30} />}
-                    <p>{hasActiveFilters ? 'No results match your filters' : emptyText}</p>
-                    {hasActiveFilters && <button className="dt-link" onClick={clearAll}>Clear filters</button>}
-                  </div>
-                </td>
-              </tr>
+              <div className="dt-empty dt-grid-empty">
+                <div className="dt-empty-inner">
+                  {emptyIcon || <RiInboxLine size={30} />}
+                  <p>{hasActiveFilters ? 'No results match your filters' : emptyText}</p>
+                  {hasActiveFilters && <button className="dt-link" onClick={clearAll}>Clear filters</button>}
+                </div>
+              </div>
             )}
             {pageRows.map(r => {
               const id = r[rowKey];
               const isSel = selectable && sel.includes(id);
               return (
-                <tr
+                <div
                   key={id}
-                  className={`${onRowClick ? 'dt-clickable' : ''} ${isSel ? 'dt-selected' : ''} ${rowClassName ? rowClassName(r) : ''}`}
+                  className={`dt-card ${onRowClick ? 'dt-clickable' : ''} ${isSel ? 'dt-selected' : ''} ${rowClassName ? rowClassName(r) : ''}`}
                   onClick={onRowClick ? () => onRowClick(r) : undefined}
                 >
-                  {selectable && (
-                    <td className="dt-check-col" onClick={e => e.stopPropagation()}>
-                      <Checkbox checked={isSel} onChange={() => toggleOne(id)} ariaLabel="Select row" />
-                    </td>
+                  <div className="dt-card-head">
+                    {selectable && (
+                      <span onClick={stop}><Checkbox checked={isSel} onChange={() => toggleOne(id)} ariaLabel="Select card" /></span>
+                    )}
+                    <div className="dt-card-title">{titleCol ? cell(titleCol, r) : null}</div>
+                  </div>
+                  {metaCols.length > 0 && (
+                    <div className="dt-card-meta">
+                      {metaCols.map(c => (
+                        <div key={c.key} className="dt-card-row">
+                          <span className="dt-card-label">{c.label}</span>
+                          <span className="dt-card-val">{cell(c, r)}</span>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                  {columns.map(c => (
-                    <td key={c.key} style={{ textAlign: c.align }} className={c.className}>
-                      {c.render ? c.render(r) : (r[c.key] ?? '—')}
-                    </td>
-                  ))}
-                </tr>
+                  {actionCol && <div className="dt-card-foot" onClick={stop}>{cell(actionCol, r)}</div>}
+                </div>
               );
             })}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        );
+      })() : (
+        <div className="dt-scroll">
+          <table className="dt-table" style={{ minWidth }}>
+            <thead>
+              <tr>
+                {selectable && (
+                  <th className="dt-check-col">
+                    <Checkbox checked={allOnPage} indeterminate={someOnPage} onChange={toggleAll} ariaLabel="Select all rows on this page" />
+                  </th>
+                )}
+                {columns.map(c => (
+                  <th
+                    key={c.key}
+                    style={{ width: c.width, textAlign: c.align }}
+                    className={`${c.sortable ? 'dt-sortable' : ''} ${c.className || ''}`}
+                    onClick={() => toggleSort(c)}
+                    aria-sort={sort.key === c.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}
+                  >
+                    <span className="dt-th">
+                      {c.label}
+                      {c.sortable && (
+                        <span className={`dt-sort ${sort.key === c.key ? 'on' : ''}`}>
+                          {sort.key === c.key && sort.dir === 'desc' ? <RiArrowDownSLine size={14} /> : <RiArrowUpSLine size={14} />}
+                        </span>
+                      )}
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className={busy ? 'dt-busy' : ''}>
+              {busy && pageRows.length === 0 && Array.from({ length: 5 }).map((_, i) => (
+                <tr key={`sk${i}`} className="dt-skel">
+                  {selectable && <td />}
+                  {columns.map(c => <td key={c.key}><span className="dt-skel-bar" /></td>)}
+                </tr>
+              ))}
+              {!busy && pageRows.length === 0 && (
+                <tr>
+                  <td colSpan={columns.length + (selectable ? 1 : 0)} className="dt-empty">
+                    <div className="dt-empty-inner">
+                      {emptyIcon || <RiInboxLine size={30} />}
+                      <p>{hasActiveFilters ? 'No results match your filters' : emptyText}</p>
+                      {hasActiveFilters && <button className="dt-link" onClick={clearAll}>Clear filters</button>}
+                    </div>
+                  </td>
+                </tr>
+              )}
+              {pageRows.map(r => {
+                const id = r[rowKey];
+                const isSel = selectable && sel.includes(id);
+                return (
+                  <tr
+                    key={id}
+                    className={`${onRowClick ? 'dt-clickable' : ''} ${isSel ? 'dt-selected' : ''} ${rowClassName ? rowClassName(r) : ''}`}
+                    onClick={onRowClick ? () => onRowClick(r) : undefined}
+                  >
+                    {selectable && (
+                      <td className="dt-check-col" onClick={e => e.stopPropagation()}>
+                        <Checkbox checked={isSel} onChange={() => toggleOne(id)} ariaLabel="Select row" />
+                      </td>
+                    )}
+                    {columns.map(c => (
+                      <td key={c.key} style={{ textAlign: c.align }} className={c.className}>
+                        {c.render ? c.render(r) : (r[c.key] ?? '—')}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <Pagination page={page} pageSize={pageSize} total={total} onPage={setPage} onPageSize={setPageSize} sizes={pageSizes} />
     </div>
