@@ -1122,6 +1122,22 @@ app.delete('/api/notifications', async (req, res) => {
 //   from/to are UTC bounds (the client converts the user's local day range).
 //   Without `page` the old behaviour is kept (latest 200 rows).
 const UTC_DT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+// Filter categories for ?action=<key>: each matches actions containing any of its phrases.
+// (Constants only: nothing from the request reaches these LIKE patterns.) Keep in step with
+// LOG_CATEGORIES in cred-360-client/src/utils/activityCategories.js.
+const LOG_CATEGORIES = {
+  passwords: ['password created', 'password updated', 'password deleted', 'password restored', 'password edited', 'vault exported'],
+  sets:      ['credential set'],
+  sharing:   ['shared', 'share ', 'external'],
+  access:    ['access'],
+  secrets:   ['viewed', 'copied', 'exported'],
+  security:  ['two-factor', '2fa', 'encrypted', 'restored', 'old password'],
+  folders:   ['folder'],
+  teams:     ['team', 'member'],
+  users:     ['user ', 'role', 'invited'],
+  removed:   ['deleted', 'revoked', 'removed', 'ended', 'cleared', 'declined'],
+  system:    ['expiry', 'migrated', 'category'],
+};
 app.get('/api/activity-logs', async (req, res) => {
   try {
     const catalystApp = initApp(req);
@@ -1138,11 +1154,17 @@ app.get('/api/activity-logs', async (req, res) => {
 
     const paged = req.query.page !== undefined;
     if (paged) {
-      const q = escapeLike(String(req.query.search || '').trim()).replace(/[\\%_]/g, '').slice(0, 80);
-      if (q) where.push(`(action LIKE '%${q}%' OR user_email LIKE '%${q}%' OR details LIKE '%${q}%')`);
+      // ZCQL's LIKE wildcard is * (a % never matched, so search and filters used to return nothing);
+      // it ignores case. Wildcard characters typed by the user are dropped.
+      const q = escapeLike(String(req.query.search || '').trim()).replace(/[\\%_*?]/g, '').slice(0, 80);
+      if (q) where.push(`(action LIKE '*${q}*' OR user_email LIKE '*${q}*' OR details LIKE '*${q}*')`);
 
       const action = String(req.query.action || '').trim().toLowerCase();
-      if (action && action !== 'all' && /^[a-z ]{1,20}$/.test(action)) where.push(`action LIKE '%${action}%'`);
+      if (LOG_CATEGORIES[action]) {
+        where.push(`(${LOG_CATEGORIES[action].map(p => `action LIKE '*${p}*'`).join(' OR ')})`);
+      } else if (action && action !== 'all' && /^[a-z ]{1,20}$/.test(action)) {
+        where.push(`action LIKE '*${action}*'`); // older single-word filters
+      }
 
       const from = String(req.query.from || '');
       const to   = String(req.query.to || '');

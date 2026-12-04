@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import axios from '../services/api';
 import Toast, { useToast } from '../components/Toast';
 import { Confirm, useConfirm } from '../components/Confirm';
@@ -7,48 +7,16 @@ import DataTable from '../components/DataTable';
 import ActivityWave from '../components/ActivityWave';
 import { formatDateTime, formatRelative, dayRangeUtc } from '../utils/dateHelper';
 import {
-  RiHistoryLine, RiRefreshLine, RiSearchLine,
-  RiKeyLine, RiShareLine, RiDeleteBinLine,
-  RiEditLine, RiUserAddLine, RiBellLine,
-  RiTimeLine, RiBarChartBoxLine,
+  RiHistoryLine, RiRefreshLine, RiDeleteBinLine, RiBarChartBoxLine, RiDownload2Line,
 } from 'react-icons/ri';
 import CloseButton from '../components/CloseButton';
+import { categoryOf, toneStyle, FILTER_OPTIONS } from '../utils/activityCategories';
 
 const API = '/server/cred_360_people_function';
 
-const getActionIcon = (action) => {
-  if (!action) return <RiBellLine size={14} />;
-  const a = action.toLowerCase();
-  if (a.includes('created'))  return <RiKeyLine size={14} />;
-  if (a.includes('share'))    return <RiShareLine size={14} />;
-  if (a.includes('deleted'))  return <RiDeleteBinLine size={14} />;
-  if (a.includes('updated'))  return <RiEditLine size={14} />;
-  if (a.includes('invited'))  return <RiUserAddLine size={14} />;
-  if (a.includes('viewed'))   return <RiTimeLine size={14} />;
-  if (a.includes('revoked'))  return <RiDeleteBinLine size={14} />;
-  if (a.includes('role'))     return <RiUserAddLine size={14} />;
-  if (a.includes('folder'))   return <RiHistoryLine size={14} />;
-  if (a.includes('team'))     return <RiHistoryLine size={14} />;
-  if (a.includes('expiry'))   return <RiTimeLine size={14} />;
-  return <RiBellLine size={14} />;
-};
-
-const getActionColor = (action) => {
-  if (!action) return { bg: 'var(--tone-sky-bg)', color: 'var(--tone-sky)' };
-  const a = action.toLowerCase();
-  if (a.includes('created'))  return { bg: 'var(--tone-green-bg)', color: 'var(--tone-green)' };
-  if (a.includes('share'))    return { bg: 'var(--tone-violet-bg)', color: 'var(--tone-violet)' };
-  if (a.includes('deleted'))  return { bg: 'var(--tone-red-bg)', color: 'var(--tone-red)' };
-  if (a.includes('updated'))  return { bg: 'var(--tone-amber-bg)', color: 'var(--tone-amber)' };
-  if (a.includes('revoked'))  return { bg: 'var(--tone-red-bg)', color: 'var(--tone-red)' };
-  if (a.includes('viewed'))   return { bg: 'var(--tone-sky-bg)', color: 'var(--tone-sky)' };
-  if (a.includes('invited'))  return { bg: 'var(--tone-green-bg)', color: 'var(--tone-green)' };
-  if (a.includes('role'))     return { bg: 'var(--tone-amber-bg)', color: 'var(--tone-amber)' };
-  if (a.includes('folder'))   return { bg: 'var(--tone-violet-bg)', color: 'var(--tone-violet)' };
-  if (a.includes('team'))     return { bg: 'var(--tone-sky-bg)', color: 'var(--tone-sky)' };
-  if (a.includes('expiry'))   return { bg: 'var(--tone-red-bg)', color: 'var(--tone-red)' };
-  return { bg: 'var(--tone-sky-bg)', color: 'var(--tone-sky)' };
-};
+// Icon and colour come from the action's category (utils/activityCategories.js).
+const getActionIcon = (action) => React.createElement(categoryOf(action).icon, { size: 14 });
+const getActionColor = (action) => toneStyle(categoryOf(action).tone);
 
 const formatDetails = (action, details, userEmail) => {
   if (!details) return '—';
@@ -67,21 +35,7 @@ const formatDetails = (action, details, userEmail) => {
   return details;
 };
 
-const ACTION_FILTERS = [
-  { value: 'all',      label: 'All Actions'     },
-  { value: 'created',  label: 'Created'         },
-  { value: 'updated',  label: 'Updated'         },
-  { value: 'deleted',  label: 'Deleted'         },
-  { value: 'share',    label: 'Shared'          },
-  { value: 'revoked',  label: 'Revoked'         },
-  { value: 'viewed',   label: 'Viewed'          },
-  { value: 'external', label: 'External Shares' },
-  { value: 'folder',   label: 'Folders'         },
-  { value: 'team',     label: 'Teams'           },
-  { value: 'invited',  label: 'User Invited'    },
-  { value: 'role',     label: 'Role Changes'    },
-  { value: 'expiry',   label: 'Expiry'          },
-];
+const ACTION_FILTERS = [{ value: 'all', label: 'All categories' }, ...FILTER_OPTIONS];
 
 // ── Detail rows inside offcanvas ─────────────────────────────────────────────
 const DetailRow = ({ label, value }) => (
@@ -117,9 +71,17 @@ const { confirmState, confirm, handleCancel, handleConfirm, setLoading: setConfi
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
 
   // Ajax page loader for <DataTable> — only the visible page is fetched.
+  const lastQuery = useRef(null);
+  const [exporting, setExporting] = useState(false);
+
   const fetchPage = useCallback(async ({ page, pageSize, search, from, to, filters }) => {
     try {
       const range = dayRangeUtc(from, to);
+      lastQuery.current = {
+        scope, search,
+        action: filters?.action && filters.action !== 'all' ? filters.action : undefined,
+        from: range.from || undefined, to: range.to || undefined,
+      };
       const res = await axios.get(`${API}/api/activity-logs`, {
         params: {
           scope, page, limit: pageSize, search,
@@ -186,7 +148,10 @@ const { confirmState, confirm, handleCancel, handleConfirm, setLoading: setConfi
             <div className="pw-icon" style={{ background: color.bg, color: color.color }}>
               {getActionIcon(log.action)}
             </div>
-            <span className="td-bold">{log.action}</span>
+            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+              <span className="td-bold">{log.action}</span>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{categoryOf(log.action).label}</span>
+            </div>
           </div>
         );
       },
@@ -222,6 +187,43 @@ const { confirmState, confirm, handleCancel, handleConfirm, setLoading: setConfi
       render: (log) => <span className="td-muted" style={{ fontSize: 12.5 }}>{formatDateTime(log.created_time)}</span>,
     },
   ];
+
+// CSV of what the table currently shows (same filters), up to 1,000 rows (10 requests of 100).
+const exportCsv = async () => {
+  setExporting(true);
+  try {
+    const params = lastQuery.current || { scope };
+    const out = [];
+    let total = Infinity;
+    for (let page = 1; out.length < Math.min(total, 1000) && page <= 10; page += 1) {
+      const res = await axios.get(`${API}/api/activity-logs`, { params: { ...params, page, limit: 100 }, fresh: true });
+      const rows = res.data.data || [];
+      total = res.data.total ?? rows.length;
+      out.push(...rows);
+      if (rows.length < 100) break;
+    }
+    if (!out.length) { toast.error('Nothing to export'); return; }
+    const esc = (v) => {
+      let t = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`; // keep spreadsheet apps from running it as a formula
+      return `"${t.replace(/"/g, '""')}"`;
+    };
+    const lines = [['Date & time', 'Action', 'Category', 'Details', 'User'].map(esc).join(',')];
+    out.forEach(l => lines.push([formatDateTime(l.created_time), l.action, categoryOf(l.action).label,
+      formatDetails(l.action, l.details, l.user_email), l.user_email || 'External'].map(esc).join(',')));
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `activity-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast.success(`Exported ${out.length} entr${out.length === 1 ? 'y' : 'ies'}${total > out.length ? ` (first ${out.length} of ${total})` : ''}`);
+  } catch (e) {
+    toast.error('Export failed');
+  } finally {
+    setExporting(false);
+  }
+};
 
 const handleBulkDelete = async () => {
   if (selectedIds.length === 0) return;
@@ -261,11 +263,18 @@ const handleBulkDelete = async () => {
       <div className="page-header flex-between">
         <div>
           <h1 className="page-title">Activity Logs</h1>
-          <p className="page-subtitle">Complete audit trail of all actions in CRED 360.</p>
+          <p className="page-subtitle">Complete audit trail: passwords, credential sets, sharing, access and security events.</p>
         </div>
-        <button className="btn btn-secondary" onClick={() => activeTab === 'table' ? setReload(n => n + 1) : fetchAnalytics()}>
-          <RiRefreshLine size={16} />
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {activeTab === 'table' && (
+            <button className="btn btn-secondary" onClick={exportCsv} disabled={exporting} title="Download the filtered log as CSV">
+              <RiDownload2Line size={16} /> {exporting ? 'Exporting…' : 'Export CSV'}
+            </button>
+          )}
+          <button className="btn btn-secondary" onClick={() => activeTab === 'table' ? setReload(n => n + 1) : fetchAnalytics()} aria-label="Refresh" title="Refresh">
+            <RiRefreshLine size={16} />
+          </button>
+        </div>
       </div>
 
       {/* ── Tabs ── */}
@@ -291,7 +300,7 @@ const handleBulkDelete = async () => {
           refreshKey={`${scope}-${reload}`}
           dateField="created_time"
           searchPlaceholder="Search action, user or details…"
-          filters={[{ key: 'action', label: 'All Actions', options: ACTION_FILTERS.filter(f => f.value !== 'all') }]}
+          filters={[{ key: 'action', label: 'All categories', options: ACTION_FILTERS.filter(f => f.value !== 'all') }]}
           selectable
           selected={selectedIds}
           onSelectedChange={setSelectedIds}
@@ -378,6 +387,7 @@ const handleBulkDelete = async () => {
           {selectedLog && (
             <>
               <DetailRow label="Action"  value={selectedLog.action} />
+              <DetailRow label="Category" value={categoryOf(selectedLog.action).label} />
               <DetailRow
                 label="Details"
                 value={formatDetails(selectedLog.action, selectedLog.details, selectedLog.user_email)}

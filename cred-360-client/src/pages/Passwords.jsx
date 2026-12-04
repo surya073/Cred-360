@@ -18,6 +18,9 @@ import { generatePassword } from '../utils/secrets';
 import CloseButton from '../components/CloseButton';
 import { Num, SkelCards } from '../components/Skeleton';
 import BreachHint from '../components/BreachHint';
+import PasswordHistory from '../components/PasswordHistory';
+import TotpCode from '../components/TotpCode';
+import TotpSetup from '../components/TotpSetup';
 import { useAuth } from '../context/AuthContext';
 import { useFavorites, useBreachResults } from '../hooks/useFavorites';
 import { runVaultBreachCheck, forgetBreachResult, formatCount } from '../utils/breach';
@@ -276,8 +279,21 @@ const Passwords = () => {
       setPage(1);
       window.history.replaceState({}, '');
     }
+    // The Health page's "Fix" lands here with { edit: id }; opened once the list has loaded.
+    if (location.state && location.state.edit) {
+      setPendingEdit(String(location.state.edit));
+      window.history.replaceState({}, '');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.state]);
+
+  const [pendingEdit, setPendingEdit] = useState(null);
+  useEffect(() => {
+    if (!pendingEdit) return;
+    const item = passwords.find(p => String(p.ROWID) === pendingEdit);
+    if (item) { setPendingEdit(null); openEdit(item); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingEdit, passwords]);
 
   const openEditShared = (item) => {
     setEditItem({ ROWID: item.password_id, isShared: true, folder_id: item.folder_id || '' });
@@ -547,6 +563,7 @@ const handleSave = async () => {
                           <span className="vc-label">Password</span>
                           <span className="vc-val pw-field">
                             <SecretField passwordId={item.ROWID} onError={toast.error} />
+                            {item.has_totp && <TotpCode passwordId={item.ROWID} onError={toast.error} />}
                           </span>
                         </div>
                         <div className="vc-row">
@@ -622,6 +639,7 @@ const handleSave = async () => {
                       <td className="td-muted">{item.username || '—'}</td>
                       <td>
                         <SecretField passwordId={item.ROWID} onError={toast.error} />
+                            {item.has_totp && <TotpCode passwordId={item.ROWID} onError={toast.error} />}
                       </td>
                       <td className="td-muted">
                         {item.url ? (
@@ -758,7 +776,7 @@ const handleSave = async () => {
                           {inactive ? (
                             <span className="vc-val pw-field"><span className="pw-value blurred-field">••••••••</span></span>
                           ) : (
-                            <span className="vc-val"><SecretField passwordId={item.password_id} size={13} onError={toast.error} /></span>
+                            <span className="vc-val"><SecretField passwordId={item.password_id} size={13} onError={toast.error} />{item.has_totp && <TotpCode passwordId={item.password_id} onError={toast.error} />}</span>
                           )}
                         </div>
                         <div className="vc-row">
@@ -847,6 +865,7 @@ const handleSave = async () => {
                         ) : (
                           <div className="pw-field">
                             <SecretField passwordId={item.password_id} size={13} onError={toast.error} />
+                            {item.has_totp && <TotpCode passwordId={item.password_id} onError={toast.error} />}
                           </div>
                         )}
                       </td>
@@ -1016,6 +1035,32 @@ const handleSave = async () => {
                     value={form.notes}
                     onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} />
                 </div>
+
+                {editItem && !editItem.isShared && (
+                  <TotpSetup
+                    passwordId={String(editItem.ROWID)}
+                    hasTotp={!!editItem.has_totp}
+                    onError={(m) => toast.error(m)}
+                    onSuccess={(m) => toast.success(m)}
+                    onChange={(has) => {
+                      setEditItem(it => ({ ...it, has_totp: has }));
+                      setPasswords(prev => prev.map(p => (String(p.ROWID) === String(editItem.ROWID) ? { ...p, has_totp: has } : p)));
+                    }}
+                  />
+                )}
+
+                {editItem && (
+                  <PasswordHistory
+                    passwordId={String(editItem.ROWID)}
+                    onError={(m) => toast.error(m)}
+                    onRestored={() => {
+                      forgetBreachResult(user?.user_id, String(editItem.ROWID));
+                      toast.success('Earlier version restored');
+                      setShowModal(false);
+                      if (editItem.isShared) fetchSharedPasswords(); else fetchData();
+                    }}
+                  />
+                )}
 
               </div>
             </div>

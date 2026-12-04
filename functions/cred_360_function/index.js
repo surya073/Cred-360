@@ -110,6 +110,9 @@ const notifyShareOwner = (catalystApp, share, event_type, title, details, refNam
 };
 const { getCurrentUser, now, logActivity, checkStrength, mapBy, escapeLike, extractDomain, upsertExternalUser, isExternalUserBlocked, pushNotification, notify, displayName, getAllUsersCached, getProfileImageRowsCached, invalidateDirectory, selectAll } = require('shared-utils/helpers');
 const { can, roleOf } = require('shared-utils/roles');
+const { computeHealth, healthRecommendations, registerHealth } = require('./health');
+const { registerPasswordHistory, recordHistory, purgeHistory } = require('./passwordHistory');
+const { registerTotp, totpIdSet, purgeTotp } = require('./totp');
 const { permList, shareIsActive, getUserTeamIds, getDescendantFolderIds, userCanOnPassword, userCanOnFolder, validateExternalShare, checkRateLimit, recordFailedAttempt, clearAttempts, hashPassphrase, verifyPassphrase } = require('shared-utils/permissions');
 
 // ── Secret handling ──────────────────────────────────────────────────────────
@@ -418,7 +421,6 @@ app.get('/api/dashboard', async (req, res) => {
       ...(shareCounts.other ? [{ name: 'Other shares', value: shareCounts.other }] : []),
     ];
 
-    let strong = 0, moderate = 0, weak = 0;
     const recentPasswords = [...allPasswords]
       .sort((a, b) => {
         const da = new Date((a.created_time || '').replace(' ', 'T') + 'Z');
@@ -427,18 +429,9 @@ app.get('/api/dashboard', async (req, res) => {
       })
       .slice(0, 6);
 
-    // Decrypt each password exactly once; reused for the recent-passwords payload below.
-    const strengthById = new Map();
-    allPasswords.forEach(p => {
-      const plain = decrypt(p.password);
-      const s     = checkStrength(plain);
-      strengthById.set(p.ROWID, s);
-      if (s === 'strong') strong++;
-      else if (s === 'moderate') moderate++;
-      else weak++;
-    });
-    const total       = allPasswords.length || 1;
-    const healthScore = Math.min(Math.round(((strong * 100) + (moderate * 50)) / total), 100);
+    // Same calculation as GET /api/passwords/health, so the dashboard and the Health page agree.
+    const health = computeHealth(allPasswords);
+    const strengthById = new Map(health.items.map(i => [i.id, i.strength || 'weak']));
 
     let visibleTeams = allTeams;
     if (!isAdmin) {
@@ -455,26 +448,12 @@ app.get('/api/dashboard', async (req, res) => {
       .slice(0, 5);
 
     // ── Security posture recommendations ──
-    const recommendations = [];
-    if (weak > 0) {
-      recommendations.push({
-        id: 'weak-passwords', severity: 'high',
-        text: `${weak} weak password${weak > 1 ? 's' : ''} detected`,
-        action: 'Review weak passwords', link: '/passwords?filter=weak',
-      });
-    }
+    const recommendations = healthRecommendations(health);
     if (expiredShares > 0) {
       recommendations.push({
         id: 'expired-shares', severity: 'medium',
         text: `${expiredShares} expired share${expiredShares > 1 ? 's' : ''} still active`,
         action: 'Revoke expired shares', link: '/shares?filter=expired',
-      });
-    }
-    if (moderate > 0 && total > 3) {
-      recommendations.push({
-        id: 'moderate-passwords', severity: 'low',
-        text: `${moderate} password${moderate > 1 ? 's' : ''} could be stronger`,
-        action: 'Strengthen passwords', link: '/passwords?filter=moderate',
       });
     }
     const SEV_ORDER = { high: 0, medium: 1, low: 2 };
@@ -499,10 +478,10 @@ app.get('/api/dashboard', async (req, res) => {
         totalUsers,
         passwordDelta,
       },
-      recentPasswords: recentPasswords.map(p => ({ ...withoutSecret(p), strength: strengthById.get(p.ROWID) })),
+      recentPasswords: recentPasswords.map(p => ({ ...withoutSecret(p), strength: strengthById.get(String(p.ROWID)) })),
       monthlyData,
       shareTypeData,
-      healthData: { score: healthScore, strong, moderate, weak },
+      healthData: { score: health.score, ...health.counts, at_risk: health.at_risk, total: health.total },
       teamData,
       recommendations,
     });
@@ -654,6 +633,10 @@ app.delete('/api/categories/:id', async (req, res) => {
 
 // ── PASSWORDS ─────────────────────────────────────────────────────────────────
 
+registerHealth(app, { initApp, getCurrentUser });
+registerPasswordHistory(app, { initApp, getCurrentUser, notifyPasswordStakeholders });
+registerTotp(app, { initApp, getCurrentUser });
+
 app.get('/api/passwords', async (req, res) => {
   try {
     const catalystApp = initApp(req);
@@ -664,7 +647,8 @@ app.get('/api/passwords', async (req, res) => {
     const rows = await selectAll(catalystApp.zcql(),
       `SELECT * FROM Passwords WHERE owner_id = '${user.user_id}' ORDER BY ROWID DESC`
     );
-    const data = rows.map(r => r.Passwords || r).map(withStrength);
+    const withTotp = await totpIdSet(catalystApp, { ownerId: user.user_id });
+    const data = rows.map(r => r.Passwords || r).map(withStrength).map(p => ({ ...p, has_totp: withTotp.has(String(p.ROWID)) }));
     res.json({ success: true, data });
   } catch(e) {
     res.status(500).json({ success: false, error: e.message });
@@ -686,6 +670,7 @@ app.post('/api/passwords', async (req, res) => {
       ...fields,
       owner_id:     user.user_id,
       created_time: now(),
+      ...(fields.password ? { password_changed_time: now() } : {}),
     });
 
     logActivity(catalystApp, {
@@ -723,6 +708,13 @@ app.put('/api/passwords/:id', async (req, res) => {
     const { fields, error, status } = await readPasswordBody(catalystApp, user, body, { partial: true });
     if (error) return res.status(status || 400).json({ success: false, error });
     if (!isOwner) fields.folder_id = pwRow.folder_id || '';
+    // Typing the same secret again is not a change.
+    if (fields.password && pwRow.password && decrypt(fields.password) === decrypt(pwRow.password)) delete fields.password;
+    // A new secret restarts the age clock and forgets the old breach result; the old one goes to history.
+    if (fields.password) {
+      Object.assign(fields, { password_changed_time: now(), breach_count: 0, breach_checked_time: '' });
+      await recordHistory(catalystApp, pwRow, user, 'edit');
+    }
 
     const row = await catalystApp.datastore().table('Passwords').updateRow({ ROWID: req.params.id, ...fields });
 
@@ -777,6 +769,8 @@ async function purgeShares(catalystApp, { passwordIds = [], folderIds = [] }) {
     }
   };
   await run(passwordIds, "'user','team','external'");
+  await purgeHistory(catalystApp, passwordIds);
+  await purgeTotp(catalystApp, passwordIds);
   await run(folderIds, "'folder','external_folder'");
 }
 
@@ -926,9 +920,7 @@ app.post('/api/passwords/breach-check', async (req, res) => {
       return res.status(429).json({ success: false, error: 'Breach check was run recently. Try again in a few minutes.' });
     }
 
-    const rows = await catalystApp.zcql().executeZCQLQuery(
-      `SELECT ROWID, password FROM Passwords WHERE owner_id = '${user.user_id}'`
-    );
+    const rows = await selectAll(catalystApp.zcql(), `SELECT ROWID, password FROM Passwords WHERE owner_id = '${user.user_id}' ORDER BY ROWID`);
     const byPrefix = new Map(); // prefix -> [{ id, suffix }]
     let checked = 0;
     for (const p of rows.map(r => r.Passwords || r)) {
@@ -952,6 +944,17 @@ app.post('/api/passwords/breach-check', async (req, res) => {
           if (n) breached[id] = n;
         }
       });
+    }
+
+    // Keep the result on each row so the Health page can score breaches without re-checking.
+    const stamp = now();
+    const updates = [];
+    for (const list of byPrefix.values()) for (const { id } of list) {
+      updates.push({ ROWID: id, breach_count: breached[id] || 0, breach_checked_time: stamp });
+    }
+    const pwTable = catalystApp.datastore().table('Passwords');
+    for (const part of chunk(updates, 200)) {
+      await pwTable.updateRows(part).catch(e => console.log('breach-check save error:', e.message));
     }
 
     res.json({ success: true, checked, breached, checked_at: new Date().toISOString() });
@@ -1079,10 +1082,11 @@ app.get('/api/folders-with-passwords', async (req, res) => {
       selectAll(zcql, `SELECT * FROM Passwords WHERE owner_id = '${user.user_id}' ORDER BY ROWID DESC`).catch(() => []),
     ]);
 
+    const withTotp = await totpIdSet(catalystApp, { ownerId: user.user_id });
     res.json({
       success: true,
       folders:   folderRows.map(r => r.Folders  || r),
-      passwords: pwRows.map(r    => r.Passwords || r).map(withStrength),
+      passwords: pwRows.map(r    => r.Passwords || r).map(withStrength).map(p => ({ ...p, has_totp: withTotp.has(String(p.ROWID)) })),
     });
   } catch(e) {
     res.status(500).json({ success: false, error: e.message });
@@ -1678,9 +1682,11 @@ app.get('/api/shares/folders/received', async (req, res) => {
     const allPwRows = await zcql.executeZCQLQuery(
       `SELECT * FROM Passwords WHERE folder_id IN (${allDescendantIds.join(',')})`
     ).catch(() => []);
-    const allPasswords = allPwRows.map(r => r.Passwords || r).map(p => {
+    const folderPwRows = allPwRows.map(r => r.Passwords || r);
+    const folderTotp = await totpIdSet(catalystApp, { ids: folderPwRows.map(p => p.ROWID) });
+    const allPasswords = folderPwRows.map(p => {
       const pwInactive = p.is_active === false || p.is_active === 'false';
-      return { ...withoutSecret(p), notes: pwInactive ? null : p.notes };
+      return { ...withoutSecret(p), notes: pwInactive ? null : p.notes, has_totp: folderTotp.has(String(p.ROWID)) };
     });
 
     const rootToPasswords = {};
@@ -2047,6 +2053,7 @@ app.get('/api/shares/received', async (req, res) => {
       getProfileImageRowsCached(catalystApp),
     ]);
     const pwMap = mapBy(pwRows.map(r => r.Passwords || r), p => p.ROWID);
+    const sharedTotp = await totpIdSet(catalystApp, { ids: pwIds });
 
     const userNameMap = {};
     allUsers.forEach(u => {
@@ -2066,6 +2073,7 @@ app.get('/api/shares/received', async (req, res) => {
         share_id: s.ROWID, password_id: pw.ROWID, folder_id: pw.folder_id || '',
         name: pw.name, category: pw.category, username: pw.username,
         password: null, has_password: !!pw.password, url: pw.url, notes: isInactive ? null : pw.notes,
+        has_totp: sharedTotp.has(String(pw.ROWID)),
         expiry: s.expiry, permissions: isInactive ? [] : permList(s),
         is_active: !isInactive,
         shared_by_name:  userNameMap[String(s.created_by)]  || 'Unknown user',
@@ -2276,5 +2284,9 @@ require('./chat')(app);
 
 // ── BUG REPORTS ───────────────────────────────────────────────────────────────
 require('./bugReports')(app);
+
+// ── TEMPORARY ACCESS (request → approve → share with an end time) ─────────────
+require('./accessRequests')(app, { upsertShare });
+require('./credentialSets').registerCredentialSets(app, { initApp, getCurrentUser, resolveShareTarget, isTeamMemberOf });
 
 module.exports = app;

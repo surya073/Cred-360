@@ -31,6 +31,18 @@ export async function copySecret(passwordId) {
   scheduleClipboardClear(value);
 }
 
+// An earlier version of a password (password history). Same rules: on demand, audited, never cached.
+export async function fetchHistorySecret(passwordId, historyId) {
+  const res = await api.post(`${API}/api/passwords/${passwordId}/history/${historyId}/reveal`, {});
+  return res.data?.password ?? '';
+}
+
+export async function copyHistorySecret(passwordId, historyId) {
+  const value = await fetchHistorySecret(passwordId, historyId);
+  await navigator.clipboard.writeText(value);
+  scheduleClipboardClear(value);
+}
+
 // Copy any already-visible text (usernames etc.), not secrets.
 export async function copyText(text) {
   await navigator.clipboard.writeText(String(text ?? ''));

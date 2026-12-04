@@ -492,7 +492,7 @@ const Dashboard = () => {
             <div className="nx-card nx-mycard">
               <div className="nx-card-head">
                 <h2>Vault Health</h2>
-                <button className="nx-link" onClick={() => navigate('/passwords')}>View All <RiArrowRightSLine /></button>
+                <button className="nx-link" onClick={() => navigate('/health')}>Full report <RiArrowRightSLine /></button>
               </div>
               <div className="nx-cardstack">
                 <div className="nx-c3" /><div className="nx-c2" />
@@ -500,9 +500,9 @@ const Dashboard = () => {
                   className="nx-c1 nx-c1-link"
                   role="link"
                   tabIndex={0}
-                  onClick={() => navigate('/passwords')}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('/passwords'); } }}
-                  aria-label={`Health score ${healthData.score} out of 100. Open passwords`}
+                  onClick={() => navigate('/health')}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('/health'); } }}
+                  aria-label={`Health score ${healthData.score} out of 100. Open the health report`}
                 >
                   <span className="nx-lbl">Health Score</span>
                   <strong>{healthData.score}<small>/100</small></strong>
@@ -512,7 +512,10 @@ const Dashboard = () => {
 
               <div className="nx-glass">
                 <div className="nx-meta">
-                  <span>{healthData.strong} strong · {healthData.moderate} moderate · {healthData.weak} weak</span>
+                  <span>
+                    {healthData.strong} strong · {healthData.moderate} moderate · {healthData.weak} weak
+                    {healthData.reused ? ` · ${healthData.reused} reused` : ''}
+                  </span>
                   <span>{stats.totalPasswords} passwords</span>
                 </div>
                 <div className="nx-leak">

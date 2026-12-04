@@ -18,6 +18,7 @@ import {
   RiAddLine,
   RiChat3Line,
   RiBookOpenLine,
+  RiHeartPulseLine, RiTimerLine, RiStackLine,
 } from 'react-icons/ri';
 
 import KeyShareLogo from './KeyShareLogo';
@@ -37,8 +38,11 @@ const Sidebar = ({
     { path: '/', icon: <RiDashboardLine size={18} />, label: 'Dashboard' },
     { path: '/folders', icon: <RiFolderLine size={18} />, label: 'Folders', dot: folders > 0 },
     { path: '/passwords', icon: <RiKeyLine size={18} />, label: 'Passwords', dot: passwords > 0 },
+    { path: '/credentials', icon: <RiStackLine size={18} />, label: 'Credential Sets' },
     { path: '/categories', icon: <RiPriceTag3Line size={18} />, label: 'Categories' },
+    { path: '/health', icon: <RiHeartPulseLine size={18} />, label: 'Vault Health' },
     { path: '/shares', icon: <RiShareLine size={18} />, label: 'Share Manager' },
+    { path: '/access', icon: <RiTimerLine size={18} />, label: 'Temporary Access' },
     { path: '/external-users', icon: <RiGlobalLine size={18} />, label: 'External Users' },
     { path: '/activity', icon: <RiHistoryLine size={18} />, label: 'Activity Logs' },
     { path: '/users', icon: <RiUserLine size={18} />, label: 'Users' },

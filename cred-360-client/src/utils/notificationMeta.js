@@ -3,7 +3,9 @@ import {
   RiDeleteBin6Line, RiFolderSharedLine, RiFolderForbidLine, RiUserFollowLine,
   RiUserUnfollowLine, RiPlayCircleLine, RiEyeLine, RiLockLine, RiShieldUserLine,
   RiShieldCheckLine, RiMailSendLine, RiUserForbidLine, RiUserSettingsLine,
-  RiHistoryLine, RiTeamFill, RiAlarmWarningLine, RiAtLine,
+  RiHistoryLine, RiTeamFill, RiAlarmWarningLine, RiAtLine, RiTimerLine, RiCheckboxCircleLine,
+  RiCloseCircleLine, RiStopCircleLine,
+  RiStackLine,
 } from 'react-icons/ri';
 
 // Tabs in the notification panel.
@@ -27,6 +29,12 @@ export const TYPE_META = {
   folder_deleted:          { icon: RiDeleteBin6Line,    label: 'Folder deleted',        module: 'Folders',  category: 'sharing', priority: 'error' },
   password_access_revoked: { icon: RiFolderForbidLine,  label: 'Access revoked',        module: 'Sharing',  category: 'sharing', priority: 'error' },
   folder_access_revoked:   { icon: RiFolderForbidLine,  label: 'Access revoked',        module: 'Sharing',  category: 'sharing', priority: 'error' },
+  set_shared:              { icon: RiStackLine,         label: 'Credentials shared',    module: 'Sharing',  category: 'sharing', priority: 'info' },
+  set_updated:             { icon: RiStackLine,         label: 'Credentials updated',   module: 'Sharing',  category: 'sharing', priority: 'info' },
+  access_requested:        { icon: RiTimerLine,         label: 'Access requested',      module: 'Sharing',  category: 'sharing', priority: 'warning' },
+  access_granted:          { icon: RiCheckboxCircleLine, label: 'Access granted',       module: 'Sharing',  category: 'sharing', priority: 'success' },
+  access_denied:           { icon: RiCloseCircleLine,   label: 'Request declined',      module: 'Sharing',  category: 'sharing', priority: 'error' },
+  access_ended:            { icon: RiStopCircleLine,    label: 'Access ended',          module: 'Sharing',  category: 'sharing', priority: 'info' },
   external_share_viewed:   { icon: RiEyeLine,           label: 'Link opened',           module: 'Sharing',  category: 'sharing', priority: 'success' },
 
   // Teams
@@ -85,6 +93,12 @@ export const getTargetRoute = (n) => {
       return '/teams';
     case 'external_share_viewed': case 'external_share_locked':
       return '/shares';
+    case 'set_shared': case 'set_updated':
+      return n.ref_id ? `/credentials?open=${n.ref_id}` : '/credentials';
+    case 'access_requested': case 'access_denied': case 'access_ended':
+      return '/access';
+    case 'access_granted':
+      return n.ref_id ? `/passwords?highlight=${n.ref_id}` : '/access';
     case 'user_invited': case 'user_deleted': case 'user_status_changed': case 'role_changed': case 'profile_updated':
       return '/users';
     case 'audit':

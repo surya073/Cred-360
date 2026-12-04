@@ -13,6 +13,7 @@ import {
 import Toast, { useToast } from '../components/Toast';
 import FolderShareModal from '../components/FolderShareModal';
 import { useShareNotif } from '../context/ShareNotifContext';
+import TotpCode from '../components/TotpCode';
 import SecretField from '../components/SecretField';
 import CloseButton from '../components/CloseButton';
 import { Num } from '../components/Skeleton';
@@ -416,7 +417,8 @@ const fetchData = useCallback(async () => {
                         {inactive ? (
                           <div className="pw-field"><span className="pw-value blurred-field">••••••••</span></div>
                         ) : (
-                          <SecretField passwordId={pw.ROWID} size={13} onError={toast.error} />
+                          <><SecretField passwordId={pw.ROWID} size={13} onError={toast.error} />
+                          {pw.has_totp && <TotpCode passwordId={pw.ROWID} onError={toast.error} />}</>
                         )}
                       </td>
                       <td className="td-muted">{inactive ? '—' : (pw.url ? <a href={pw.url} target="_blank" rel="noreferrer" className="td-link">{pw.url.replace(/^https?:\/\//,'').slice(0,22)}</a> : '—')}</td>
@@ -704,6 +706,7 @@ const fetchData = useCallback(async () => {
                                 <td className="td-muted">{pw.username || '—'}</td>
                                 <td>
                                   <SecretField passwordId={pw.ROWID} size={13} onError={toast.error} />
+                          {pw.has_totp && <TotpCode passwordId={pw.ROWID} onError={toast.error} />}
                                 </td>
                                 <td className="td-muted">
                                   {pw.url

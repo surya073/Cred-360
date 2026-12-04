@@ -86,6 +86,9 @@ const ExternalUsers = lazyPage(() => import('./pages/ExternalUsers'));
 const QuickChat = lazyPage(() => import('./pages/QuickChat'));
 const UserGuide = lazyPage(() => import('./pages/UserGuide'));
 const BugReports = lazyPage(() => import('./pages/BugReports'));
+const AccessRequests = lazyPage(() => import('./pages/AccessRequests'));
+const VaultHealth = lazyPage(() => import('./pages/VaultHealth'));
+const CredentialSets = lazyPage(() => import('./pages/CredentialSets'));
 
 // One persistent shell: Sidebar/Navbar stay mounted across navigation (no refetch / re-init);
 // only the page area is keyed by path so it re-plays its enter animation.
@@ -194,6 +197,9 @@ const AuthenticatedRoutes = () => {
         <Route path="/chat" element={<QuickChat />} />
         <Route path="/guide" element={<UserGuide />} />
         <Route path="/bugs" element={<BugReports />} />
+        <Route path="/access" element={<AccessRequests />} />
+        <Route path="/health" element={<VaultHealth />} />
+        <Route path="/credentials" element={<CredentialSets />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

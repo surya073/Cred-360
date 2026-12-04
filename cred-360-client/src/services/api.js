@@ -23,11 +23,14 @@ const NO_CACHE = [
   /\/messages(\?|$)/,
   /\/chat\/stream/,
   /\/notifications/,
+  /\/passwords\/health/,
+  /\/credential-sets/,
   /\/unread-counts/,
   /\/shares\/validate\//,
   /\/activity-logs(\?|$)/, // the log list itself (analytics may use the cache)
   /\/shares\/received/,
   /\/shares\/folders\/received/,
+  /\/access-requests/,              // other people approve / request
 ];
 
 const cache    = new Map(); // key -> { expires, data, status, headers }
